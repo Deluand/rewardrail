@@ -16,7 +16,7 @@ Open on-chain incentive infrastructure and verifiable reward distribution for Ca
 ## Team
 
 - **Agustín** — [@Deluand](https://github.com/Deluand)
-- **CodeSquar** — [@CodeSquar](https://github.com/CodeSquar)
+- **Lautaro** — [@CodeSquar](https://github.com/CodeSquar)
 
 ## Architecture
 
