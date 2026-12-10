@@ -34,7 +34,7 @@ describe("GiftCard off-chain", () => {
         // Pure derivation does not touch these; cast for the offline test.
         provider: undefined as never,
         wallet: undefined as never,
-        network: "preview",
+        network: "preprod",
       });
 
       const scripts = contract.getScripts("hello world", SEED_UTXO);
