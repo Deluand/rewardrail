@@ -2,8 +2,124 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  color-scheme: dark;
+}
+
+html {
+  background-color: #0e1014;
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
-  background-color: #0b0f17;
-  color: #e2e8f0;
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  @apply bg-canvas font-sans text-body text-ink antialiased;
+  font-feature-settings: "cv11", "ss01";
+}
+
+::selection {
+  background: rgba(38, 89, 232, 0.45);
+  color: #f2f4f8;
+}
+
+input,
+textarea {
+  caret-color: #7fa2ff;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: #7e8899;
+  opacity: 1;
+}
+
+:focus-visible {
+  outline: 2px solid #2659e8;
+  outline-offset: 2px;
+}
+
+/* Scrollbars from the palette instead of the OS default. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #262b35 transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #262b35;
+  border-radius: 999px;
+  border: 3px solid #0e1014;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Amount fields: no spinners. */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+a {
+  text-underline-offset: 3px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The one authored motion moment: transaction status arriving. */
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.98);
+    filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+.animate-toast-in {
+  animation: toast-in 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-sheet-in {
+  animation: sheet-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.animate-fade-in {
+  animation: fade-in 200ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-toast-in,
+  .animate-sheet-in,
+  .animate-fade-in {
+    animation: none;
+  }
 }

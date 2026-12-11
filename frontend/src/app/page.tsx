@@ -1,12 +1,14 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import { LogoMark } from "@/components/ui/icons";
 
 const RewardRailApp = dynamic(() => import("@/components/RewardRailApp"), {
   ssr: false,
   loading: () => (
-    <div className="min-h-screen flex items-center justify-center text-slate-400">
-      Loading RewardRail (Cardano Preprod)...
+    <div className="flex min-h-screen items-center justify-center">
+      <LogoMark className="h-9 w-9 animate-pulse" />
+      <span className="sr-only">Loading RewardRail</span>
     </div>
   ),
 });

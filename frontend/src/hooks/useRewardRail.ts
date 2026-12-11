@@ -1,0 +1,332 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { BlockfrostProvider, BrowserWallet } from "@meshsdk/core";
+import {
+  addressToPaymentVkh,
+  buildMerkleTree,
+  hasBundledBlueprint,
+  RewardRailContract,
+  type CampaignOnChain,
+  type RewardEntry,
+  type RewardRailScripts,
+} from "rewardrail-off-chain";
+import { ChainBackedWallet, WalletUnavailableError, waitForConfirmation } from "@/lib/lace-wallet";
+
+const MANIFEST_STORAGE_KEY = "rewardrail_manifests_v1";
+
+type BuiltTx = Awaited<ReturnType<RewardRailContract["claimReward"]>>;
+
+export type ProviderStatus = {
+  connected: boolean;
+  provider?: string;
+  network?: string;
+  height?: number | null;
+  epoch?: number | null;
+  error?: string;
+};
+
+export type InstalledWallet = { id: string; name: string; icon: string };
+
+export type ConnectedWallet = {
+  api: ChainBackedWallet;
+  name: string;
+  icon: string;
+  address: string;
+  vkh: string;
+  lovelace: bigint;
+};
+
+export type StoredManifest = {
+  campaignId: string;
+  merkleRoot: string;
+  entries: { index: number; claimant: string; amount: string }[];
+};
+
+export type TxAction = "create" | "claim" | "close";
+
+export type TxState =
+  | { stage: "idle" }
+  | { stage: "building" | "signing" | "submitting"; action: TxAction; amount?: bigint }
+  | { stage: "confirming"; action: TxAction; amount?: bigint; txHash: string; since: number }
+  | { stage: "confirmed" | "unconfirmed"; action: TxAction; amount?: bigint; txHash: string }
+  | { stage: "failed"; action: TxAction; message: string };
+
+export type CreateParams = {
+  entries: RewardEntry[];
+  merkleRoot: string;
+  fundLovelace: bigint;
+  deadlineMs: bigint;
+  vestingDurationMs: bigint;
+};
+
+function loadManifests(): Record<string, StoredManifest> {
+  try {
+    const raw = localStorage.getItem(MANIFEST_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, StoredManifest>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveManifest(m: StoredManifest) {
+  const all = loadManifests();
+  all[m.campaignId] = m;
+  localStorage.setItem(MANIFEST_STORAGE_KEY, JSON.stringify(all));
+}
+
+/** Resolve a bech32 address or a raw 56-hex payment key hash to a VKH. Throws on anything else. */
+export function resolveVkh(input: string): string {
+  const trimmed = input.trim();
+  if (/^[0-9a-fA-F]{56}$/.test(trimmed)) return trimmed.toLowerCase();
+  return addressToPaymentVkh(trimmed);
+}
+
+/** Turn wallet, builder and node errors into a sentence that says what to do next. */
+export function friendlyError(e: unknown): string {
+  if (e instanceof WalletUnavailableError) return e.message;
+  const raw =
+    e instanceof Error
+      ? e.message
+      : typeof e === "object" && e !== null && "info" in e
+        ? String((e as { info: unknown }).info)
+        : String(e);
+  if (/declin|reject|cancel|user.*(refus|denied)/i.test(raw)) return "You cancelled the signature in your wallet. Nothing was sent.";
+  if (/insufficient|not enough|UTxO Balance/i.test(raw))
+    return "Your wallet does not have enough tADA for this amount plus fees. Get test ADA from the Preprod faucet.";
+  if (/collateral/i.test(raw)) return "Your wallet needs collateral for smart-contract transactions. Approve the collateral request in Lace and try again.";
+  if (/BadInputs|already spent|Unknown transaction input/i.test(raw))
+    return "This used funds that were just spent. Wait for the previous transaction to confirm, refresh and try again.";
+  if (/already been claimed/i.test(raw)) return "This reward was already claimed. The on-chain bitmap blocks a second claim.";
+  if (/Merkle/i.test(raw)) return "Your Merkle proof does not match this campaign. Reload the distribution and try again.";
+  return raw.length > 220 ? `${raw.slice(0, 220)}…` : raw;
+}
+
+export function useRewardRail() {
+  const provider = useMemo(() => new BlockfrostProvider("/api/blockfrost"), []);
+
+  const [status, setStatus] = useState<ProviderStatus | null>(null);
+  const [installedWallets, setInstalledWallets] = useState<InstalledWallet[]>([]);
+  const [wallet, setWallet] = useState<ConnectedWallet | null>(null);
+  const [connecting, setConnecting] = useState<string | null>(null);
+  const [connectError, setConnectError] = useState<string | null>(null);
+
+  const [scripts, setScripts] = useState<RewardRailScripts | null>(null);
+  const [campaigns, setCampaigns] = useState<CampaignOnChain[] | null>(null);
+  const [loadingCampaigns, setLoadingCampaigns] = useState(false);
+  const [campaignsError, setCampaignsError] = useState<string | null>(null);
+  const [manifests, setManifests] = useState<Record<string, StoredManifest>>({});
+
+  const [tx, setTx] = useState<TxState>({ stage: "idle" });
+  const busy = tx.stage === "building" || tx.stage === "signing" || tx.stage === "submitting" || tx.stage === "confirming";
+
+  const readOnly = useMemo(
+    () =>
+      hasBundledBlueprint()
+        ? new RewardRailContract({ provider, network: "preprod", wallet: undefined as never })
+        : null,
+    [provider],
+  );
+
+  useEffect(() => {
+    if (!readOnly) return;
+    setScripts(readOnly.getScripts());
+    setManifests(loadManifests());
+  }, [readOnly]);
+
+  useEffect(() => {
+    fetch("/api/status")
+      .then((r) => r.json())
+      .then((data: ProviderStatus) => setStatus(data))
+      .catch((e) => setStatus({ connected: false, error: String(e) }));
+    try {
+      setInstalledWallets(
+        BrowserWallet.getInstalledWallets().map((w) => ({ id: w.id, name: w.name, icon: w.icon })),
+      );
+    } catch {
+      setInstalledWallets([]);
+    }
+  }, []);
+
+  const refreshCampaigns = useCallback(async () => {
+    if (!readOnly) return;
+    setLoadingCampaigns(true);
+    setCampaignsError(null);
+    try {
+      const list = await readOnly.fetchCampaigns();
+      list.sort((a, b) => Number(a.datum.deadline - b.datum.deadline));
+      setCampaigns(list);
+    } catch (e) {
+      setCampaignsError(e instanceof Error ? e.message : "Could not load campaigns from Preprod.");
+      setCampaigns((prev) => prev ?? []);
+    } finally {
+      setLoadingCampaigns(false);
+    }
+  }, [readOnly]);
+
+  useEffect(() => {
+    if (status?.connected) void refreshCampaigns();
+  }, [status?.connected, refreshCampaigns]);
+
+  const refreshBalance = useCallback(async (w: ConnectedWallet | null) => {
+    if (!w) return;
+    try {
+      const lovelace = await w.api.getLovelace();
+      setWallet((cur) => (cur && cur.address === w.address ? { ...cur, lovelace } : cur));
+    } catch {
+      // balance display only
+    }
+  }, []);
+
+  const connectWallet = async (walletId: string, name: string, icon: string): Promise<boolean> => {
+    setConnecting(walletId);
+    setConnectError(null);
+    try {
+      const api = await ChainBackedWallet.connect(walletId, name, provider);
+      const netId = await api.getNetworkId();
+      if (netId !== 0) throw new Error(`${name} is on mainnet. Switch it to Preprod in its settings and connect again.`);
+      const address = await api.getChangeAddress();
+      const lovelace = await api.getLovelace();
+      setWallet({ api, name, icon, address, vkh: addressToPaymentVkh(address), lovelace });
+      return true;
+    } catch (e) {
+      setConnectError(friendlyError(e));
+      return false;
+    } finally {
+      setConnecting(null);
+    }
+  };
+
+  const disconnect = () => setWallet(null);
+
+  const contractFor = (w: ConnectedWallet) =>
+    new RewardRailContract({ provider, network: "preprod", wallet: w.api });
+
+  /** build → sign → submit → wait for a block → refresh. One code path for every action. */
+  const runTx = async (
+    action: TxAction,
+    amount: bigint | undefined,
+    build: (contract: RewardRailContract) => Promise<{ builtTx: BuiltTx; afterSubmit?: () => void }>,
+  ): Promise<boolean> => {
+    if (!wallet) return false;
+    const w = wallet;
+    try {
+      setTx({ stage: "building", action, amount });
+      const { builtTx, afterSubmit } = await build(contractFor(w));
+      setTx({ stage: "signing", action, amount });
+      await builtTx.sign();
+      setTx({ stage: "submitting", action, amount });
+      await builtTx.submit();
+      afterSubmit?.();
+      const txHash = builtTx.txHash;
+      setTx({ stage: "confirming", action, amount, txHash, since: Date.now() });
+      const ok = await waitForConfirmation(provider, txHash);
+      setTx({ stage: ok ? "confirmed" : "unconfirmed", action, amount, txHash });
+      await Promise.all([refreshCampaigns(), refreshBalance(w)]);
+      return true;
+    } catch (e) {
+      setTx({ stage: "failed", action, message: friendlyError(e) });
+      return false;
+    }
+  };
+
+  const createCampaign = (p: CreateParams) =>
+    runTx("create", p.fundLovelace, async (contract) => {
+      const { builtTx, campaignId } = await contract.createCampaign({
+        merkleRoot: p.merkleRoot,
+        rewardAmount: p.fundLovelace,
+        deadline: p.deadlineMs,
+        vestingDurationMs: p.vestingDurationMs,
+      });
+      return {
+        builtTx,
+        afterSubmit: () => {
+          saveManifest({
+            campaignId,
+            merkleRoot: p.merkleRoot,
+            entries: p.entries.map((e) => ({ index: e.index, claimant: e.claimant, amount: e.amount.toString() })),
+          });
+          setManifests(loadManifests());
+        },
+      };
+    });
+
+  const claim = (campaign: CampaignOnChain) => {
+    const manifest = manifests[campaign.datum.campaignId];
+    const mine = manifest?.entries.find((e) => e.claimant === wallet?.vkh);
+    return runTx("claim", mine ? BigInt(mine.amount) : undefined, async (contract) => {
+      if (!manifest || !mine || !wallet) throw new Error("Load this campaign's distribution first.");
+      const entries: RewardEntry[] = manifest.entries.map((e) => ({
+        index: e.index,
+        claimant: e.claimant,
+        amount: BigInt(e.amount),
+      }));
+      const tree = buildMerkleTree(entries);
+      const builtTx = await contract.claimReward({
+        campaignUtxo: campaign.utxo,
+        index: mine.index,
+        amount: BigInt(mine.amount),
+        proof: tree.getProof(mine.index),
+        claimantAddress: wallet.address,
+      });
+      return { builtTx };
+    });
+  };
+
+  const close = (campaign: CampaignOnChain) =>
+    runTx("close", campaign.remainingReward, async (contract) => ({
+      builtTx: await contract.closeCampaign(campaign.utxo),
+    }));
+
+  /** Verify a pasted distribution against the on-chain root and keep it locally. Returns an error or null. */
+  const importManifest = (campaignId: string, expectedRoot: string, raw: string): string | null => {
+    try {
+      const parsed = JSON.parse(raw) as { index: number; claimant: string; amount?: string | number; amountAda?: number }[];
+      if (!Array.isArray(parsed) || parsed.length === 0) return "Paste a JSON list of recipients.";
+      const entries: RewardEntry[] = parsed.map((row) => ({
+        index: Number(row.index),
+        claimant: resolveVkh(row.claimant),
+        amount:
+          row.amount !== undefined ? BigInt(row.amount) : BigInt(Math.round(Number(row.amountAda) * 1_000_000)),
+      }));
+      const tree = buildMerkleTree(entries);
+      if (tree.root !== expectedRoot.toLowerCase())
+        return "This list does not match the campaign's on-chain Merkle root. Check that it is the exact distribution the creator published.";
+      saveManifest({
+        campaignId,
+        merkleRoot: tree.root,
+        entries: entries.map((e) => ({ index: e.index, claimant: e.claimant, amount: e.amount.toString() })),
+      });
+      setManifests(loadManifests());
+      return null;
+    } catch (e) {
+      return e instanceof SyntaxError ? "That is not valid JSON." : friendlyError(e);
+    }
+  };
+
+  return {
+    status,
+    installedWallets,
+    wallet,
+    connecting,
+    connectError,
+    setConnectError,
+    connectWallet,
+    disconnect,
+    scripts,
+    campaigns,
+    loadingCampaigns,
+    campaignsError,
+    refreshCampaigns,
+    manifests,
+    importManifest,
+    tx,
+    busy,
+    dismissTx: () => setTx({ stage: "idle" }),
+    createCampaign,
+    claim,
+    close,
+  };
+}
+
+export type RewardRail = ReturnType<typeof useRewardRail>;
