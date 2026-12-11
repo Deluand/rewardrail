@@ -27,6 +27,13 @@ export function parseAda(input: string): bigint | null {
   return lovelace > 0n ? lovelace : null;
 }
 
+/** Exact lovelace → ADA decimal string with no float rounding (e.g. 1500001n → "1.500001"). */
+export function lovelaceToAdaString(lovelace: bigint): string {
+  const whole = lovelace / 1_000_000n;
+  const frac = (lovelace % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole.toString();
+}
+
 export function shortHex(hex: string, head = 6, tail = 6): string {
   if (hex.length <= head + tail + 1) return hex;
   return `${hex.slice(0, head)}…${hex.slice(-tail)}`;

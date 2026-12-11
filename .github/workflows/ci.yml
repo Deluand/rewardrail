@@ -1,0 +1,45 @@
+name: CI
+
+# Builds every component and runs the full test suite, including the
+# end-to-end RewardRail round-trip on an ephemeral Yaci DevKit devnet.
+# CARDANO_INIT_REQUIRE_DEVNET turns every graceful "no devnet" skip into a
+# failure, so a green run proves the devnet came up and the round-trip ran.
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARDANO_INIT_REQUIRE_DEVNET: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: extractions/setup-just@v2
+
+      - uses: aiken-lang/setup-aiken@v1
+        with:
+          version: v1.1.24
+
+      - name: Install Yaci DevKit
+        run: npm install -g @bloxbean/yaci-devkit
+
+      - name: Build
+        run: just build
+
+      - name: Test (unit + devnet end-to-end)
+        run: just test
+
+      - name: Build frontend
+        run: just -f frontend/Justfile build

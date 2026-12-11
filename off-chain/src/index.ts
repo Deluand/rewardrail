@@ -6,3 +6,4 @@
 // Node-only helpers live behind "rewardrail-off-chain/node".
 export * from "./contract.js";
 export * from "./merkle.js";
+export * from "./snapshot.js";
