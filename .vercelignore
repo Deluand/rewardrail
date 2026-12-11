@@ -13,3 +13,5 @@ on-chain/build
 devnet
 .github
 todo.md
+blueprint/plutus.json
+on-chain/plutus.json
