@@ -12,6 +12,7 @@ import {
   RewardRailContract,
   RewardRailScripts,
 } from "rewardrail-off-chain";
+import { ChainBackedWallet, waitForConfirmation } from "@/lib/lace-wallet";
 
 const CARDANOSCAN_PREPROD = "https://preprod.cardanoscan.io";
 const MANIFEST_STORAGE_KEY = "rewardrail_manifests_v1";
@@ -73,7 +74,7 @@ export default function RewardRailApp() {
   const [installedWallets, setInstalledWallets] = useState<
     { id: string; name: string }[]
   >([]);
-  const [wallet, setWallet] = useState<BrowserWallet | null>(null);
+  const [wallet, setWallet] = useState<ChainBackedWallet | null>(null);
   const [walletName, setWalletName] = useState<string>("");
   const [walletAddress, setWalletAddress] = useState<string>("");
   const [walletVkh, setWalletVkh] = useState<string>("");
@@ -165,7 +166,7 @@ export default function RewardRailApp() {
     setError(null);
     setBusy(`Connecting ${name}...`);
     try {
-      const enabled = await BrowserWallet.enable(walletId);
+      const enabled = await ChainBackedWallet.connect(walletId, name, provider);
       const netId = await enabled.getNetworkId();
       if (netId !== 0) {
         throw new Error(
@@ -174,13 +175,13 @@ export default function RewardRailApp() {
       }
       const addr = await enabled.getChangeAddress();
       const vkh = addressToPaymentVkh(addr);
-      const lovelaceStr = await enabled.getLovelace();
+      const lovelace = await enabled.getLovelace();
 
       setWallet(enabled);
       setWalletName(name);
       setWalletAddress(addr);
       setWalletVkh(vkh);
-      setWalletLovelace(BigInt(lovelaceStr));
+      setWalletLovelace(lovelace);
 
       // Pre-fill first recipient row with connected wallet for easy PoC testing.
       setRecipients((prev) =>
@@ -192,6 +193,26 @@ export default function RewardRailApp() {
       setError(e instanceof Error ? e.message : "Failed to connect wallet");
     } finally {
       setBusy(null);
+    }
+  };
+
+  // After a submit, wait until the tx is in a block before refreshing, so the
+  // next transaction is built from UTxOs that no longer include spent inputs.
+  const confirmAndRefresh = async (txHash: string) => {
+    setBusy("Waiting for the transaction to be confirmed on Preprod (~20-60s)...");
+    const confirmed = await waitForConfirmation(provider, txHash);
+    if (!confirmed) {
+      setError(
+        "The transaction was submitted but is not confirmed yet. Wait a minute and press “Refresh On-Chain State” before the next action.",
+      );
+    }
+    await refreshCampaigns();
+    if (wallet) {
+      try {
+        setWalletLovelace(await wallet.getLovelace());
+      } catch {
+        // balance display only
+      }
     }
   };
 
@@ -211,7 +232,8 @@ export default function RewardRailApp() {
         };
       });
       const tree = buildMerkleTree(entries);
-      return { ok: true as const, tree, entries };
+      const totalRewards = entries.reduce((sum, e) => sum + e.amount, 0n);
+      return { ok: true as const, tree, entries, totalRewards };
     } catch (e) {
       return {
         ok: false as const,
@@ -220,6 +242,18 @@ export default function RewardRailApp() {
     }
   }, [recipients]);
 
+  const fundLovelaceInput = (() => {
+    const n = Number(fundAda);
+    return Number.isFinite(n) && n > 0 ? BigInt(Math.round(n * 1_000_000)) : 0n;
+  })();
+  const fundingError = !merklePreview.ok
+    ? null
+    : fundLovelaceInput < 2_000_000n
+      ? "Campaign funding must be at least 2 tADA."
+      : fundLovelaceInput < merklePreview.totalRewards
+        ? `Funding (${formatAda(fundLovelaceInput)}) is less than the rewards promised to recipients (${formatAda(merklePreview.totalRewards)}): the last claimants would not be paid.`
+        : null;
+
   const handleCreateCampaign = async () => {
     if (!wallet) {
       setError("Connect a Preprod CIP-30 wallet (e.g. Lace) first.");
@@ -227,6 +261,10 @@ export default function RewardRailApp() {
     }
     if (!merklePreview.ok) {
       setError(merklePreview.error);
+      return;
+    }
+    if (fundingError) {
+      setError(fundingError);
       return;
     }
     setError(null);
@@ -240,10 +278,7 @@ export default function RewardRailApp() {
         wallet,
       });
 
-      const fundLovelace = BigInt(Math.round(Number(fundAda) * 1_000_000));
-      if (fundLovelace < 2_000_000n) {
-        throw new Error("Campaign funding must be at least 2 tADA.");
-      }
+      const fundLovelace = fundLovelaceInput;
 
       const deadlineMs =
         BigInt(Date.now()) +
@@ -276,7 +311,7 @@ export default function RewardRailApp() {
 
       setLastTx({ label: "Campaign Created on Preprod", txHash: builtTx.txHash });
       setActiveTab("explore");
-      setTimeout(() => void refreshCampaigns(), 5000);
+      await confirmAndRefresh(builtTx.txHash);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create campaign");
     } finally {
@@ -372,7 +407,7 @@ export default function RewardRailApp() {
       await builtTx.submit();
 
       setLastTx({ label: "Reward Claimed on Preprod", txHash: builtTx.txHash });
-      setTimeout(() => void refreshCampaigns(), 5000);
+      await confirmAndRefresh(builtTx.txHash);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Claim failed");
     } finally {
@@ -395,7 +430,7 @@ export default function RewardRailApp() {
       await builtTx.sign();
       await builtTx.submit();
       setLastTx({ label: "Campaign Closed on Preprod", txHash: builtTx.txHash });
-      setTimeout(() => void refreshCampaigns(), 5000);
+      await confirmAndRefresh(builtTx.txHash);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Close failed");
     } finally {
@@ -887,11 +922,19 @@ export default function RewardRailApp() {
             ) : (
               <span className="text-amber-300">{merklePreview.error}</span>
             )}
+            {merklePreview.ok && (
+              <span className="text-slate-400 block mt-2">
+                Total promised to recipients: {formatAda(merklePreview.totalRewards)}
+              </span>
+            )}
+            {fundingError && (
+              <span className="text-amber-300 block mt-1">{fundingError}</span>
+            )}
           </div>
 
           <button
             onClick={() => void handleCreateCampaign()}
-            disabled={!wallet || !merklePreview.ok || busy !== null}
+            disabled={!wallet || !merklePreview.ok || fundingError !== null || busy !== null}
             className="w-full py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-semibold text-white transition"
           >
             {wallet
