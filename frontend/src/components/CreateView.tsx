@@ -6,16 +6,23 @@ import { resolveVkh, type RewardRail } from "@/hooks/useRewardRail";
 import { formatAda, formatDateTime, parseAda } from "@/lib/format";
 import { Alert, Plus, Trash } from "./ui/icons";
 import { Button, cx, Hash, IconButton, Segmented } from "./ui/primitives";
+import { SnapshotPanel } from "./SnapshotPanel";
 
 type Row = { id: number; address: string; amount: string };
 type DeadlinePreset = "1" | "24" | "168" | "custom";
 type Payout = "instant" | "vesting";
+type Source = "manual" | "holders";
+
+/** Rows rendered before the list collapses behind "Show all". */
+const VISIBLE_ROWS = 8;
 
 let nextId = 1;
 const newRow = (address = "", amount = "5"): Row => ({ id: nextId++, address, amount });
 
 export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onConnect: () => void; onCreated: () => void }) {
   const [rows, setRows] = useState<Row[]>(() => [newRow(rr.wallet?.address ?? "")]);
+  const [source, setSource] = useState<Source>("manual");
+  const [showAllRows, setShowAllRows] = useState(false);
   const [fund, setFund] = useState("10");
   const [fundTouched, setFundTouched] = useState(false);
   const [deadline, setDeadline] = useState<DeadlinePreset>("24");
@@ -122,14 +129,36 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
       <div className="mt-6 space-y-1">
         {/* Recipients */}
         <div className="rounded-lg bg-sunken p-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-label text-ink-2">Recipients</h2>
-            <span className="tabular text-label text-ink-3">
-              {rows.length} {rows.length === 1 ? "recipient" : "recipients"}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-label text-ink-2">
+              Recipients
+              <span className="tabular ml-2 font-normal text-ink-3">{rows.length}</span>
+            </h2>
+            <Segmented
+              label="Recipient source"
+              value={source}
+              onChange={setSource}
+              options={[
+                { value: "manual", label: "List" },
+                { value: "holders", label: "Token holders" },
+              ]}
+            />
           </div>
+          {source === "holders" && (
+            <SnapshotPanel
+              rr={rr}
+              onApply={(list) => {
+                setRows(list.map((r) => newRow(r.address, r.amount)));
+                setFundTouched(false);
+                setShowAllRows(false);
+                setSource("manual");
+              }}
+            />
+          )}
+          {source === "manual" && (
+          <>
           <ul className="mt-3 space-y-3">
-            {checked.map((r, i) => (
+            {(showAllRows ? checked : checked.slice(0, VISIBLE_ROWS)).map((r, i) => (
               <li key={r.id}>
                 <div className="flex items-stretch gap-2">
                   <div className="min-w-0 flex-1">
@@ -186,6 +215,18 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
               </li>
             ))}
           </ul>
+          {!showAllRows && checked.length > VISIBLE_ROWS && (
+            <button
+              type="button"
+              onClick={() => setShowAllRows(true)}
+              className="mt-3 rounded-full px-2 py-0.5 text-label font-medium text-action-soft hover:bg-hover"
+            >
+              Show all {checked.length} recipients
+              {checked.slice(VISIBLE_ROWS).some((c) => c.addressError || c.amountError) && (
+                <span className="ml-1 text-critical">· some need fixing</span>
+              )}
+            </button>
+          )}
           <div className="mt-3 flex flex-wrap gap-2">
             <Button
               size="sm"
@@ -214,6 +255,8 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
           </div>
           {duplicate && (
             <p className="mt-2 text-label font-normal text-caution">The same address appears more than once.</p>
+          )}
+          </>
           )}
         </div>
 
