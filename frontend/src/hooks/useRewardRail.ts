@@ -104,6 +104,21 @@ export function friendlyError(e: unknown): string {
   return raw.length > 220 ? `${raw.slice(0, 220)}…` : raw;
 }
 
+/** Remembers which wallet the user last connected (its id only, nothing private). */
+const LAST_WALLET_KEY = "rewardrail_last_wallet_v1";
+
+type CardanoInjected = Record<string, { isEnabled?: () => Promise<boolean> } | undefined>;
+
+/** Wallet extensions inject `window.cardano` asynchronously; wait briefly for the one we need. */
+async function waitForInjectedWallet(walletId: string, timeoutMs = 2500) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const w = (window as unknown as { cardano?: CardanoInjected }).cardano?.[walletId];
+    if (w || Date.now() > deadline) return w;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+}
+
 export function useRewardRail() {
   const provider = useMemo(() => new BlockfrostProvider("/api/blockfrost"), []);
 
@@ -112,6 +127,8 @@ export function useRewardRail() {
   const [wallet, setWallet] = useState<ConnectedWallet | null>(null);
   const [connecting, setConnecting] = useState<string | null>(null);
   const [connectError, setConnectError] = useState<string | null>(null);
+  /** True while a previous session's wallet is being restored on page load. */
+  const [restoring, setRestoring] = useState(false);
 
   const [scripts, setScripts] = useState<RewardRailScripts | null>(null);
   /** Min-ADA reserve a new ADA campaign locks on top of its rewards (returned on close). */
@@ -183,9 +200,16 @@ export function useRewardRail() {
     }
   }, []);
 
-  const connectWallet = async (walletId: string, name: string, icon: string): Promise<boolean> => {
-    setConnecting(walletId);
-    setConnectError(null);
+  const connectWallet = async (
+    walletId: string,
+    name: string,
+    icon: string,
+    opts: { silent?: boolean } = {},
+  ): Promise<boolean> => {
+    if (!opts.silent) {
+      setConnecting(walletId);
+      setConnectError(null);
+    }
     try {
       const api = await ChainBackedWallet.connect(walletId, name, provider);
       const netId = await api.getNetworkId();
@@ -193,16 +217,56 @@ export function useRewardRail() {
       const address = await api.getChangeAddress();
       const lovelace = await api.getLovelace();
       setWallet({ api, name, icon, address, vkh: addressToPaymentVkh(address), lovelace });
+      localStorage.setItem(LAST_WALLET_KEY, JSON.stringify({ id: walletId, name, icon }));
       return true;
     } catch (e) {
-      setConnectError(friendlyError(e));
+      if (!opts.silent) setConnectError(friendlyError(e));
       return false;
     } finally {
-      setConnecting(null);
+      if (!opts.silent) setConnecting(null);
     }
   };
 
-  const disconnect = () => setWallet(null);
+  const disconnect = () => {
+    localStorage.removeItem(LAST_WALLET_KEY);
+    setWallet(null);
+  };
+
+  // Restore the last wallet on load, without a popup, only if the user already
+  // authorized this site in that wallet (CIP-30 `isEnabled`). Otherwise, show Connect.
+  useEffect(() => {
+    let saved: { id: string; name: string; icon: string } | null = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(LAST_WALLET_KEY) ?? "null");
+    } catch {
+      saved = null;
+    }
+    if (!saved?.id) return;
+    const last = saved;
+    let cancelled = false;
+    setRestoring(true);
+    (async () => {
+      try {
+        const injected = await waitForInjectedWallet(last.id);
+        const authorized = injected?.isEnabled ? await injected.isEnabled() : false;
+        if (cancelled) return;
+        if (!authorized) {
+          localStorage.removeItem(LAST_WALLET_KEY);
+          return;
+        }
+        await connectWallet(last.id, last.name, last.icon, { silent: true });
+      } catch {
+        // Stay disconnected; the Connect button still works.
+      } finally {
+        if (!cancelled) setRestoring(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // Runs once per page load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const contractFor = (w: ConnectedWallet) =>
     new RewardRailContract({ provider, network: "preprod", wallet: w.api });
@@ -315,6 +379,7 @@ export function useRewardRail() {
     installedWallets,
     wallet,
     connecting,
+    restoring,
     connectError,
     setConnectError,
     connectWallet,
