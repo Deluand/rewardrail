@@ -33,6 +33,11 @@ test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
+# --- Frontend (Next.js PoC against Preprod) ---
+frontend: build
+    @echo '{{BOLD + CYAN}}▶ frontend · starting Next.js PoC against Preprod (http://localhost:3000){{NORMAL}}'
+    @just -f frontend/Justfile dev
+
 # --- Aggregate tasks ---
 build: build-on-chain build-off-chain
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'

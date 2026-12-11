@@ -29,7 +29,7 @@ rewardrail/
 ├── on-chain/       # Aiken v1.1.24 (Plutus V3, stdlib v4.0.0) validators & ContractsLibrary composition
 ├── off-chain/      # MeshJS (TypeScript) Merkle engine, tx builders & chain providers
 ├── devnet/         # Yaci DevKit (TypeScript) local throwaway chain for E2E integration tests
-├── frontend/       # Next.js dApp for campaign management & claims (in progress)
+├── frontend/       # Next.js PoC dApp for creating & claiming campaigns on Preprod
 ├── blueprint/      # Generated CIP-57 Plutus blueprint (plutus.json)
 └── spec/           # Protocol specification
 ```
@@ -37,7 +37,7 @@ rewardrail/
 - **`on-chain/` (Aiken):** Campaign and claim validators implementing `blake2b_256` Merkle proof verification, bitmap anti-double-claim state, and composition with `ContractsLibrary` (`vesting` and `settings`). Building this component produces `blueprint/plutus.json`.
 - **`off-chain/` (MeshJS / TypeScript):** Merkle tree generation, proof construction, and transaction builders consuming `blueprint/plutus.json` and connecting to either a local Yaci DevKit instance or Cardano Preprod.
 - **`devnet/` (Yaci DevKit / TypeScript):** Local Cardano devnet for rapid iteration and end-to-end integration testing (`just test-integration` or `just -f devnet/Justfile dev`).
-- **`frontend/` (Next.js — *in progress*):** Web interface for protocols to deploy and fund campaigns and for users to verify eligibility and claim rewards on Preprod.
+- **`frontend/` (Next.js):** Local Proof-of-Concept dApp (`just frontend`) connecting via CIP-30 wallets (e.g. Lace) and a server-side Demeter/Blockfrost proxy to create campaigns, inspect on-chain bitmaps, verify Merkle proofs, and claim rewards on Cardano Preprod.
 
 ## Quick Start
 
@@ -52,7 +52,19 @@ just build
 
 # Build the blueprint and run on-chain, off-chain, and devnet integration tests
 just test
+
+# Run the local Proof-of-Concept frontend against Cardano Preprod (http://localhost:3000)
+cp .env.example .env.local   # add your DEMETER_API_KEY (or BLOCKFROST_PROJECT_ID)
+just frontend
 ```
+
+## Preprod Contracts (Plutus V3)
+
+| Contract | Policy ID / Script Hash | Preprod Address |
+|---|---|---|
+| **Campaign** (`campaign.mint` / `campaign.spend`) | [`107b2604a771207bd65cc01cabc2243093d85d7a88b36bf0141601d2`](https://preprod.cardanoscan.io/tokenPolicy/107b2604a771207bd65cc01cabc2243093d85d7a88b36bf0141601d2) | [`addr_test1wqg8kfsy5acjq77ktnqpe27zyscf8kza02ytx6lszstqr5s8s3qh5`](https://preprod.cardanoscan.io/address/addr_test1wqg8kfsy5acjq77ktnqpe27zyscf8kza02ytx6lszstqr5s8s3qh5) |
+| **Linear Vesting** (`ContractsLibrary` `reward_vesting.spend`) | `67a4d7b11b0d396382f06ca2550a1f6211ae517d34f4f4a56df610a3` | [`addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq`](https://preprod.cardanoscan.io/address/addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq) |
+| **Protocol Settings** (`ContractsLibrary` `protocol_settings`) | Parameterized per deployment (`seed_utxo`, `propose_auth`, `apply_auth`, `apply_delay`) | Derived from deployment UTxO |
 
 ### Component-Level Commands
 

@@ -1,0 +1,14 @@
+# Frontend component (Next.js)
+# Part of rewardrail
+
+install:
+    @if [ ! -d node_modules ]; then npm install --no-audit --no-fund; fi
+
+build: install
+    @npm run build
+
+dev: install
+    @npm run dev
+
+clean:
+    @rm -rf .next/

@@ -1,0 +1,50 @@
+Contexto para Lauti — RewardRail (Cardano DevX Hackathon)
+==========================================================
+
+Hola Lauti, te dejo este resumen para ponerte al día con qué estamos armando, cómo funciona y en qué parte estamos.
+
+1. ¿Qué estamos construyendo?
+-----------------------------
+Estamos construyendo **RewardRail**, una infraestructura abierta en Cardano para lanzar campañas de incentivos y distribuir recompensas on-chain de forma verificable, barata y sin intermediarios.
+
+En lugar de que un protocolo (o empresa) tenga que mandar cientos o miles de transacciones una por una para repartir recompensas o créditos a sus usuarios, con RewardRail publica una sola campaña on-chain respaldada por un **Merkle Tree (`blake2b_256`)** y cada usuario reclama lo que le corresponde presentando su prueba criptográfica (Merkle Proof) directamente contra el contrato inteligente.
+
+2. ¿Por qué esta idea?
+----------------------
+Esto nació de una idea de sistema de créditos/recompensas que venía pensando para empresas, pero cuando me puse a investigar más a fondo el ecosistema, me di cuenta de que en Cardano faltaba una capa abierta y estandarizada de este estilo para incentivos DeFi y distribución masiva de recompensas verificables on-chain. Encaja perfecto con el modelo eUTxO de Cardano y con el espíritu del hackathon.
+
+3. ¿Cómo funciona técnicamente (a alto nivel)?
+----------------------------------------------
+El flujo completo tiene 4 pasos simples:
+
+  1) Crear y fondear campaña:
+     Un protocolo o creador bloquea fondos (ADA o cualquier token nativo de Cardano) en el contrato `campaign` (escrito en Aiken / Plutus V3). Al crearse, se mintea un **Thread NFT único** (one-shot) que identifica y protege el estado de esa campaña.
+
+  2) Publicar la raíz Merkle (`merkle_root`):
+     Las recompensas de todos los usuarios elegibles `(índice, usuario, monto)` se calculan off-chain y se resumen en una única raíz criptográfica de 32 bytes (`blake2b_256`). Guardar solo 32 bytes on-chain hace que escalar a cientos/miles de usuarios sea súper barato.
+
+  3) Reclamar con Merkle Proof + Bitmap anti doble-reclamo:
+     Cada usuario elegible firma una transacción con su prueba Merkle. El contrato on-chain verifica:
+       - Que la prueba corresponda a la raíz guardada.
+       - Que el usuario que reclama sea realmente quien firma.
+       - Que su bit en el **bitmap** (`claimed_bitmap`) esté en 0 (si intenta reclamar dos veces, el contrato lo rechaza).
+     Si todo está bien, marca el bit en 1, actualiza el saldo de la campaña y libera la recompensa:
+       - **Pago inmediato** directo a la wallet del usuario, o
+       - **Vesting lineal** bloqueando los fondos automáticamente en el contrato de `vesting` de `ContractsLibrary` (IOG), para que el usuario los vaya destrabando con el tiempo.
+     Además, integramos el módulo `settings` de `ContractsLibrary` para parámetros globales del protocolo (como pausa de emergencia).
+
+  4) Actualización por epoch y cierre seguro:
+     El creador puede publicar nuevas raíces Merkle (por ejemplo, para repartir recompensas cada semana/epoch) y recargar fondos (`UpdateRoot`), y solo **después de la fecha límite (`deadline`)** puede cerrar la campaña, quemar el Thread NFT y recuperar lo que no se reclamó (`Close`). Antes del deadline no puede retirar los fondos (protección anti rug-pull).
+
+4. ¿En qué estado estamos ahora?
+--------------------------------
+Todavía estoy enfocado en dejar bien sólida toda la parte técnica del núcleo para que el concepto principal marche sin fallas antes de pasar a la interfaz:
+
+  - Contratos en Aiken (`on-chain/`): TERMINADOS y probados (25 tests unitarios y negativos en verde).
+  - Motor Merkle + builders de transacciones en MeshJS (`off-chain/`): TERMINADOS y probados.
+  - Test E2E real en nodo local (Yaci DevKit): TERMINADO y pasando en verde (ejecuta el ciclo real completo: crear campaña -> reclamar con Merkle proof -> bloquear doble reclamo -> actualizar raíz + top-up -> cerrar tras deadline).
+  - Conexión a Cardano Preprod via Demeter: probada y andando.
+
+5. Próximo paso
+---------------
+Ahora que el core técnico ya compila y pasa todo en verde, lo que sigue es armar la **web en Next.js (`frontend/`)** para el MVP (conectada a Lace Wallet contra Preprod con un solo comando `just frontend`), desplegar la campaña de demostración en Preprod y dejar el repo impecable para los jueces.
