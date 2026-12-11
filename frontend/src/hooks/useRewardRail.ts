@@ -98,6 +98,8 @@ export function friendlyError(e: unknown): string {
   if (/BadInputs|already spent|Unknown transaction input/i.test(raw))
     return "This used funds that were just spent. Wait for the previous transaction to confirm, refresh and try again.";
   if (/already been claimed/i.test(raw)) return "This reward was already claimed. The on-chain bitmap blocks a second claim.";
+  if (/min-ADA|minimum.*(ada|lovelace)|invalid quantity 0 of lovelace|BabbageOutputTooSmallUTxO/i.test(raw))
+    return "This campaign has no min-ADA reserve left to keep its contract output alive, so this claim cannot be paid. The creator can close it after the deadline.";
   if (/Merkle/i.test(raw)) return "Your Merkle proof does not match this campaign. Reload the distribution and try again.";
   return raw.length > 220 ? `${raw.slice(0, 220)}…` : raw;
 }
@@ -112,6 +114,8 @@ export function useRewardRail() {
   const [connectError, setConnectError] = useState<string | null>(null);
 
   const [scripts, setScripts] = useState<RewardRailScripts | null>(null);
+  /** Min-ADA reserve a new ADA campaign locks on top of its rewards (returned on close). */
+  const [reserveLovelace, setReserveLovelace] = useState<bigint | null>(null);
   const [campaigns, setCampaigns] = useState<CampaignOnChain[] | null>(null);
   const [loadingCampaigns, setLoadingCampaigns] = useState(false);
   const [campaignsError, setCampaignsError] = useState<string | null>(null);
@@ -132,6 +136,7 @@ export function useRewardRail() {
     if (!readOnly) return;
     setScripts(readOnly.getScripts());
     setManifests(loadManifests());
+    readOnly.estimateReserve().then((r) => setReserveLovelace(BigInt(r)), () => setReserveLovelace(null));
   }, [readOnly]);
 
   useEffect(() => {
@@ -231,12 +236,13 @@ export function useRewardRail() {
   };
 
   const createCampaign = (p: CreateParams) =>
-    runTx("create", p.fundLovelace, async (contract) => {
+    runTx("create", p.fundLovelace + (reserveLovelace ?? 0n), async (contract) => {
       const { builtTx, campaignId } = await contract.createCampaign({
         merkleRoot: p.merkleRoot,
         rewardAmount: p.fundLovelace,
         deadline: p.deadlineMs,
         vestingDurationMs: p.vestingDurationMs,
+        minAdaLovelace: reserveLovelace ?? undefined,
       });
       return {
         builtTx,
@@ -274,7 +280,7 @@ export function useRewardRail() {
   };
 
   const close = (campaign: CampaignOnChain) =>
-    runTx("close", campaign.remainingReward, async (contract) => ({
+    runTx("close", campaign.lovelace, async (contract) => ({
       builtTx: await contract.closeCampaign(campaign.utxo),
     }));
 
@@ -314,6 +320,7 @@ export function useRewardRail() {
     connectWallet,
     disconnect,
     scripts,
+    reserveLovelace,
     campaigns,
     loadingCampaigns,
     campaignsError,

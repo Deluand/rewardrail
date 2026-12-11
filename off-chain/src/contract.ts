@@ -13,6 +13,7 @@ import {
   mConStr1,
   mConStr2,
   mint,
+  minCoin,
   NetworkInput,
   output,
   referenceInput,
@@ -30,6 +31,7 @@ import {
   deriveCampaignId,
   hashLeaf,
   isClaimed,
+  MAX_CLAIM_INDEX,
   ProofStep,
   setClaimed,
   verifyProof,
@@ -41,6 +43,19 @@ import {
 
 /** Plutus language version the on-chain validators are compiled to. */
 export const LANGUAGE_VERSION = "V3" as const;
+
+/**
+ * Fallback `coinsPerUTxOByte` (lovelace per byte) used for min-ADA math when
+ * the provider cannot serve protocol parameters. Mainnet/Preprod value since
+ * Babbage.
+ */
+export const DEFAULT_COINS_PER_UTXO_SIZE = 4310;
+
+/** Most recipients a campaign can have: one bitmap bit per Merkle leaf index. */
+export const MAX_RECIPIENTS = MAX_CLAIM_INDEX + 1;
+
+/** Largest integer a datum field may hold, used to size worst-case datums. */
+const MAX_DATUM_INT = 2n ** 63n - 1n;
 
 /** Default recovery grace period after vesting ends (30 days in ms). */
 export const DEFAULT_VESTING_RECOVERY_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -109,7 +124,13 @@ export type CreateCampaignParams = {
   deadline: bigint;
   /** Linear vesting duration in ms (`0n` = instant payout; `> 0n` = ContractsLibrary vesting). */
   vestingDurationMs?: bigint;
-  /** Optional min-ADA to accompany a native-token campaign UTxO (default 2 ADA). */
+  /**
+   * Optional override for the min-ADA reserve kept in the campaign UTxO on
+   * top of the rewards. Defaults to `estimateReserve()`: the min-ADA the
+   * campaign output needs in its largest possible state (full claim bitmap),
+   * so the last claim can always leave a valid continuing output. The reserve
+   * returns to the creator on `Close`.
+   */
   minAdaLovelace?: bigint;
 };
 
@@ -141,8 +162,15 @@ export type UpdateRootParams = {
 export type CampaignOnChain = {
   utxo: UTxO;
   datum: CampaignDatum;
+  /**
+   * Reward units still payable to claimants. For ADA campaigns this excludes
+   * the min-ADA reserve the campaign UTxO must keep (`reserveLovelace`).
+   */
   remainingReward: bigint;
+  /** Total lovelace locked in the campaign UTxO (rewards + reserve for ADA campaigns). */
   lovelace: bigint;
+  /** Min-ADA reserve held back from claims; returned to the creator on `Close`. */
+  reserveLovelace: bigint;
 };
 
 export function findValidator(blueprint: Blueprint, suffix: string): string {
@@ -326,6 +354,64 @@ export class RewardRailContract {
     };
   }
 
+  private coinsPerUtxoSizeCache?: Promise<number>;
+
+  /** `coinsPerUTxOByte` from the provider's latest protocol parameters (cached). */
+  private coinsPerUtxoSize(): Promise<number> {
+    this.coinsPerUtxoSizeCache ??= (async () => {
+      try {
+        const params = await this.provider.fetchProtocolParameters(Number.NaN);
+        const value = Number(params?.coinsPerUtxoSize);
+        return Number.isFinite(value) && value > 0 ? value : DEFAULT_COINS_PER_UTXO_SIZE;
+      } catch {
+        return DEFAULT_COINS_PER_UTXO_SIZE;
+      }
+    })();
+    return this.coinsPerUtxoSizeCache;
+  }
+
+  /** Min-ADA (lovelace) required by a campaign output with this value and datum. */
+  private async campaignOutputMinLovelace(
+    value: Record<string, bigint>,
+    datum: CampaignDatum,
+  ): Promise<bigint> {
+    const { campaignAddress } = this.getScripts();
+    const part = output({
+      address: campaignAddress,
+      value: { ...value, lovelace: 1n },
+      datum: { type: "inline", data: encodeCampaignDatum(datum) },
+    });
+    return minCoin(part, { coinsPerUtxoSize: await this.coinsPerUtxoSize() });
+  }
+
+  /**
+   * Min-ADA reserve for a campaign: the lovelace its UTxO needs in the largest
+   * state it can reach (full bitmap for `MAX_RECIPIENTS`, maximal integers).
+   * Locking it on top of the rewards guarantees every claim, including the
+   * last one, leaves a valid continuing output. Returned on `Close`.
+   */
+  estimateReserve = async (
+    opts: { rewardPolicy?: string; rewardAssetName?: string } = {},
+  ): Promise<bigint> => {
+    const rewardPolicy = opts.rewardPolicy ?? "";
+    const rewardAssetName = opts.rewardAssetName ?? "";
+    const { campaignPolicyId } = this.getScripts();
+    const worstCase: CampaignDatum = {
+      campaignId: "00".repeat(32),
+      creator: "00".repeat(28),
+      rewardPolicy,
+      rewardAssetName,
+      merkleRoot: "00".repeat(32),
+      claimedBitmap: "ff".repeat(Math.ceil(MAX_RECIPIENTS / 8)),
+      totalClaimed: MAX_DATUM_INT,
+      deadline: MAX_DATUM_INT,
+      vestingDurationMs: MAX_DATUM_INT,
+    };
+    const value: Record<string, bigint> = { [campaignPolicyId + worstCase.campaignId]: 1n };
+    if (rewardPolicy !== "") value[rewardPolicy + rewardAssetName] = MAX_DATUM_INT;
+    return this.campaignOutputMinLovelace(value, worstCase);
+  };
+
   /**
    * Create and fund a new RewardRail campaign.
    * Mints a one-shot thread NFT (`campaign_id`) and locks the reward funds +
@@ -333,7 +419,13 @@ export class RewardRailContract {
    */
   createCampaign = async (
     params: CreateCampaignParams,
-  ): Promise<{ builtTx: BuiltTx; campaignId: string; datum: CampaignDatum }> => {
+  ): Promise<{
+    builtTx: BuiltTx;
+    campaignId: string;
+    datum: CampaignDatum;
+    /** Min-ADA reserve locked on top of the rewards (returned on `Close`). */
+    reserveLovelace: bigint;
+  }> => {
     const { utxos, changeAddress } = await this.builder.readPayer(this.wallet);
     const seed = utxos[0];
     if (seed === undefined) throw new Error("No UTxOs found in wallet");
@@ -360,11 +452,15 @@ export class RewardRailContract {
       vestingDurationMs,
     };
 
+    const reserveLovelace =
+      params.minAdaLovelace ??
+      (await this.estimateReserve({ rewardPolicy, rewardAssetName }));
+
     const lockedValue: Record<string, bigint> =
       rewardPolicy === ""
-        ? { lovelace: params.rewardAmount, [threadUnit]: 1n }
+        ? { lovelace: params.rewardAmount + reserveLovelace, [threadUnit]: 1n }
         : {
-            lovelace: params.minAdaLovelace ?? 2_000_000n,
+            lovelace: reserveLovelace,
             [rewardPolicy + rewardAssetName]: params.rewardAmount,
             [threadUnit]: 1n,
           };
@@ -389,7 +485,7 @@ export class RewardRailContract {
       { payer: this.wallet },
     );
 
-    return { builtTx, campaignId, datum };
+    return { builtTx, campaignId, datum, reserveLovelace };
   };
 
   /**
@@ -449,6 +545,18 @@ export class RewardRailContract {
               ? { [datum.rewardPolicy + datum.rewardAssetName]: remainingReward }
               : {}),
           };
+
+    // The continuing campaign output must still meet the ledger's min-ADA.
+    // Campaigns created with `createCampaign` lock a reserve for this; older
+    // ones funded with exactly the promised total cannot pay their last claim.
+    const minContLovelace = await this.campaignOutputMinLovelace(contValue, updatedDatum);
+    if (contValue.lovelace! < minContLovelace) {
+      throw new Error(
+        `Campaign cannot pay this claim: it would keep ${contValue.lovelace} lovelace, ` +
+          `below the ${minContLovelace} lovelace min-ADA its UTxO must hold. ` +
+          `This campaign was funded without a min-ADA reserve; the creator can close it after the deadline.`,
+      );
+    }
 
     const proofData = params.proof.map((step) =>
       step.side === "Left" ? mConStr0([step.hash]) : mConStr1([step.hash]),
@@ -647,23 +755,38 @@ export class RewardRailContract {
     const { campaignAddress } = this.getScripts();
     const utxos = await this.provider.fetchAddressUTxOs(campaignAddress);
     const campaigns: CampaignOnChain[] = [];
+    const reserves = new Map<string, Promise<bigint>>();
     for (const utxo of utxos) {
       if (!utxo.output.plutusData) continue;
+      let datum: CampaignDatum;
       try {
-        const datum = decodeCampaignDatum(utxo.output.plutusData);
-        campaigns.push({
-          utxo,
-          datum,
-          remainingReward: getUtxoAssetQuantity(
-            utxo,
-            datum.rewardPolicy,
-            datum.rewardAssetName,
-          ),
-          lovelace: getUtxoAssetQuantity(utxo, "", ""),
-        });
+        datum = decodeCampaignDatum(utxo.output.plutusData);
       } catch {
-        // Ignore non-campaign UTxOs sent to the script address.
+        continue; // Ignore non-campaign UTxOs sent to the script address.
       }
+      const key = datum.rewardPolicy + datum.rewardAssetName;
+      if (!reserves.has(key)) {
+        reserves.set(
+          key,
+          this.estimateReserve({
+            rewardPolicy: datum.rewardPolicy,
+            rewardAssetName: datum.rewardAssetName,
+          }),
+        );
+      }
+      const lovelace = getUtxoAssetQuantity(utxo, "", "");
+      const isAda = datum.rewardPolicy === "";
+      const reserve = await reserves.get(key)!;
+      const reserveLovelace = isAda ? (lovelace < reserve ? lovelace : reserve) : lovelace;
+      campaigns.push({
+        utxo,
+        datum,
+        remainingReward: isAda
+          ? lovelace - reserveLovelace
+          : getUtxoAssetQuantity(utxo, datum.rewardPolicy, datum.rewardAssetName),
+        lovelace,
+        reserveLovelace,
+      });
     }
     return campaigns;
   };

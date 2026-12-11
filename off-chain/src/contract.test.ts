@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
+import { resolvePaymentKeyHash, serializeAddressObj, pubKeyAddress, serializeData } from "@meshsdk/core";
+
 import {
+  DEFAULT_COINS_PER_UTXO_SIZE,
+  encodeCampaignDatum,
   getBundledValidators,
   hasBundledBlueprint,
   RewardRailContract,
@@ -20,6 +24,7 @@ const VKH_A = "11111111111111111111111111111111111111111111111111111111";
 const VKH_B = "22222222222222222222222222222222222222222222222222222222";
 const VKH_C = "33333333333333333333333333333333333333333333333333333333";
 const VKH_D = "44444444444444444444444444444444444444444444444444444444";
+const CLAIMANT_ADDR = serializeAddressObj(pubKeyAddress(VKH_B), 0);
 
 describe("RewardRail Merkle & bitmap engine", () => {
   it("builds a 4-leaf blake2b_256 Merkle tree and verifies all proofs", () => {
@@ -116,6 +121,100 @@ describe("RewardRail off-chain contract bindings", () => {
       expect(scripts.vestingScriptHash).toMatch(/^[0-9a-f]{56}$/);
       expect(scripts.campaignAddress.startsWith("addr_test")).toBe(true);
       expect(scripts.vestingAddress.startsWith("addr_test")).toBe(true);
+    },
+  );
+});
+
+describe("RewardRail min-ADA reserve", () => {
+  // A provider stub that only serves protocol parameters.
+  const providerWith = (coinsPerUtxoSize: number) =>
+    ({
+      fetchProtocolParameters: async () => ({ coinsPerUtxoSize }),
+    }) as never;
+
+  it.runIf(bundled)(
+    "sizes the reserve for the largest campaign state and scales with coinsPerUtxoSize",
+    async () => {
+      const contract = new RewardRailContract({
+        provider: providerWith(4310),
+        wallet: undefined as never,
+        network: "preprod",
+      });
+      const reserve = await contract.estimateReserve();
+      // Full 2048-bit bitmap + thread NFT + datum: a few ADA, never "about 2".
+      expect(reserve).toBeGreaterThan(2_000_000n);
+      expect(reserve).toBeLessThan(5_000_000n);
+
+      const doubled = await new RewardRailContract({
+        provider: providerWith(8620),
+        wallet: undefined as never,
+        network: "preprod",
+      }).estimateReserve();
+      expect(doubled).toBe(reserve * 2n);
+    },
+  );
+
+  it.runIf(bundled)("falls back to the default coinsPerUtxoSize without a provider", async () => {
+    const contract = new RewardRailContract({
+      provider: {} as never,
+      wallet: undefined as never,
+      network: "preprod",
+    });
+    const fallback = await contract.estimateReserve();
+    const explicit = await new RewardRailContract({
+      provider: providerWith(DEFAULT_COINS_PER_UTXO_SIZE),
+      wallet: undefined as never,
+      network: "preprod",
+    }).estimateReserve();
+    expect(fallback).toBe(explicit);
+  });
+
+  it.runIf(bundled)(
+    "refuses a claim that would leave the campaign UTxO below min-ADA",
+    async () => {
+      const contract = new RewardRailContract({
+        provider: providerWith(4310),
+        // A payer snapshot: claimReward only reads the change address before the check.
+        wallet: { changeAddress: CLAIMANT_ADDR, utxos: [] } as never,
+        network: "preprod",
+      });
+      const { campaignAddress, campaignPolicyId } = contract.getScripts();
+      const claimant = resolvePaymentKeyHash(CLAIMANT_ADDR);
+      const amount = 10_000_000n;
+      const tree = buildMerkleTree([{ index: 0, claimant, amount }]);
+      const campaignId = "ab".repeat(32);
+      const datum = {
+        campaignId,
+        creator: VKH_A,
+        rewardPolicy: "",
+        rewardAssetName: "",
+        merkleRoot: tree.root,
+        claimedBitmap: "",
+        totalClaimed: 0n,
+        deadline: 9_999_999_999_999n,
+        vestingDurationMs: 0n,
+      };
+      // Funded with exactly the promised total and no reserve.
+      const campaignUtxo = {
+        input: { txHash: "cd".repeat(32), outputIndex: 0 },
+        output: {
+          address: campaignAddress,
+          amount: [
+            { unit: "lovelace", quantity: amount.toString() },
+            { unit: campaignPolicyId + campaignId, quantity: "1" },
+          ],
+          plutusData: serializeData(encodeCampaignDatum(datum)),
+        },
+      };
+      await expect(
+        contract.claimReward({
+          campaignUtxo,
+          index: 0,
+          amount,
+          proof: tree.getProof(0),
+          claimantAddress: CLAIMANT_ADDR,
+        }),
+      ).rejects.toThrow(/min-ADA/);
     },
   );
 });

@@ -247,6 +247,11 @@ function CampaignCard({
           <Detail label="Deadline">
             <span className="text-ink">{formatDateTime(deadline)}</span>
           </Detail>
+          <Detail label="Min-ADA reserve">
+            <span className="tabular text-ink">
+              {formatAda(c.reserveLovelace)} <span className="text-ink-3">· returned on close</span>
+            </span>
+          </Detail>
           {rel.manifest && (
             <Detail label="Distribution">
               <span className="inline-flex items-center gap-1 text-ink">
@@ -305,7 +310,7 @@ function ActionArea({
   const closeButton =
     rel.isCreator && rel.expired ? (
       <Button size="lg" variant="secondary" disabled={rr.busy} onClick={() => void rr.close(c)}>
-        Close and reclaim {formatAda(c.remainingReward)}
+        Close and reclaim {formatAda(c.lovelace)}
       </Button>
     ) : null;
 
