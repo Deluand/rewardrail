@@ -1,17 +1,32 @@
 # RewardRail — Verifiable Merkle Reward Distribution for Cardano
 
+[![CI](https://github.com/Deluand/rewardrail/actions/workflows/ci.yml/badge.svg)](https://github.com/Deluand/rewardrail/actions/workflows/ci.yml)
+
+**Live dApp (Preprod):** https://rewardrail-iota.vercel.app
+
 Open on-chain incentive infrastructure and verifiable reward distribution for Cardano DeFi protocols. Built for the **Cardano Developer Experience Hackathon**.
 
 ## Overview
 
-**RewardRail** is an open, Merkle-tree-based incentive and reward distribution rail for Cardano:
+A protocol that wants to reward its users (liquidity providers, stakers, token holders, testers) normally sends hundreds of transactions, or trusts a custodial airdrop tool. RewardRail replaces that with **one on-chain campaign**. Users then **pull** their own reward with a Merkle proof.
 
-1. **Create & Fund Campaigns:** Protocols launch incentive campaigns funded with ADA or Cardano native tokens, configuring campaign parameters and protocol-level guardrails.
-2. **Track Participation & Compute Rewards:** Off-chain indexers and calculators measure user participation (LP positions, staking, lending, or custom metrics) and compute deterministic reward allocations per epoch or campaign period.
-3. **Verify with `blake2b_256` Merkle Trees:** Reward distributions are committed on-chain as compact `blake2b_256` Merkle roots, enabling O(log n) proof verification with minimal on-chain storage and transaction fees.
-4. **Claim via Aiken Smart Contracts:** Users submit Merkle proofs to claim their rewards directly on-chain through Plutus V3 validators written in Aiken, featuring:
-   - **Bitmap anti-double-claim protection** to efficiently track claimed leaves on-chain without unbounded datum growth.
-   - **Composable `ContractsLibrary` integration** leveraging `vesting` (for linear or cliff reward schedules) and `settings` (for protocol parameters and governance controls).
+1. **Build the distribution:** paste a list, or take a **snapshot of an on-chain token** (LP tokens, governance tokens, NFTs). RewardRail reads every holder, skips script addresses (DEX pools, vaults) that cannot sign a claim, and splits the pool **by balance or equally**. The amounts add up to exactly the pool, and holders whose share would be dust are left out.
+2. **Commit it on-chain:** the whole distribution becomes a 32-byte `blake2b_256` Merkle root, stored in a campaign UTxO identified by a one-shot **thread NFT**. Storage is constant whether there are 2 recipients or 2,048.
+3. **Claim:** each recipient signs one transaction with their proof. The Aiken validator checks:
+   - the proof against the root;
+   - the claimant's signature;
+   - that the claimant's bit in the on-chain **claim bitmap** is unset, so every reward can be claimed exactly once.
+
+   Payout is **instant**, or locked in the **ContractsLibrary linear vesting** contract.
+4. **Close safely:** only after the deadline can the creator close the campaign, burn the thread NFT and reclaim what is left. There is no early rug-pull. The creator can also publish a new root per epoch and top up the funds (`UpdateRoot`).
+
+### Design details that matter
+
+- **Every claim stays payable.** Cardano requires each output to hold a minimum of ADA, and that minimum grows with the datum. `createCampaign` locks a **min-ADA reserve** sized for the campaign's largest possible state (a full 2,048-bit bitmap), computed from the live `coinsPerUTxOByte`. The last claim can therefore always leave a valid continuing output. The reserve returns to the creator on close. See spec invariant 6.
+- **ContractsLibrary composition:**
+  - `vesting/linear` locks vested rewards for the claimant;
+  - `settings/reference` provides a protocol-wide emergency **pause** that claims respect.
+- **Wallet resilience:** transactions are built against chain state through the provider, not stale wallet caches. Each step waits for confirmation, so back-to-back actions work in Lace.
 
 ## Team
 
@@ -20,70 +35,104 @@ Open on-chain incentive infrastructure and verifiable reward distribution for Ca
 
 ## Architecture
 
-Scaffolded with [`cardano-init`](https://github.com/input-output-hk/cardano-init), RewardRail separates on-chain, off-chain, devnet, and frontend concerns behind clean interface contracts (`blueprint/plutus.json` and `.env`).
+Scaffolded with [`cardano-init`](https://github.com/input-output-hk/cardano-init). The components compose only through `blueprint/plutus.json` and `.env`.
 
 ```text
 rewardrail/
-├── Justfile        # Top-level task orchestration (build, test, clean)
-├── .env            # Shared network & local devnet connection seam (default: preprod)
-├── on-chain/       # Aiken v1.1.24 (Plutus V3, stdlib v4.0.0) validators & ContractsLibrary composition
-├── off-chain/      # MeshJS (TypeScript) Merkle engine, tx builders & chain providers
-├── devnet/         # Yaci DevKit (TypeScript) local throwaway chain for E2E integration tests
-├── frontend/       # Next.js PoC dApp for creating & claiming campaigns on Preprod
-├── blueprint/      # Generated CIP-57 Plutus blueprint (plutus.json)
+├── Justfile        # build / test / clean / frontend
+├── .env            # Shared network & devnet connection seam (default: preprod)
+├── on-chain/       # Aiken v1.1.24 (Plutus V3, stdlib v4.0.0) validators + ContractsLibrary
+├── off-chain/      # MeshJS SDK: Merkle engine, snapshot builder, transaction builders
+├── devnet/         # Yaci DevKit ephemeral devnet for end-to-end tests
+├── frontend/       # Next.js dApp (CIP-30 wallets, Preprod)
+├── blueprint/      # Generated CIP-57 blueprint (plutus.json, build artifact)
 └── spec/           # Protocol specification
 ```
 
-- **`on-chain/` (Aiken):** Campaign and claim validators implementing `blake2b_256` Merkle proof verification, bitmap anti-double-claim state, and composition with `ContractsLibrary` (`vesting` and `settings`). Building this component produces `blueprint/plutus.json`.
-- **`off-chain/` (MeshJS / TypeScript):** Merkle tree generation, proof construction, and transaction builders consuming `blueprint/plutus.json` and connecting to either a local Yaci DevKit instance or Cardano Preprod.
-- **`devnet/` (Yaci DevKit / TypeScript):** Local Cardano devnet for rapid iteration and end-to-end integration testing (`just test-integration` or `just -f devnet/Justfile dev`).
-- **`frontend/` (Next.js):** Local Proof-of-Concept dApp (`just frontend`) connecting via CIP-30 wallets (e.g. Lace) and a server-side Demeter/Blockfrost proxy to create campaigns, inspect on-chain bitmaps, verify Merkle proofs, and claim rewards on Cardano Preprod.
+- **`on-chain/`:** the `campaign` multivalidator (mint and spend: `Claim`, `UpdateRoot`, `Close`), `reward_vesting` (ContractsLibrary linear vesting) and `protocol_settings` (ContractsLibrary settings).
+- **`off-chain/`:** a framework-agnostic TypeScript library, `rewardrail-off-chain`, used by both the frontend and Node scripts.
+- **`frontend/`:** the dApp. A server-side proxy keeps the provider key off the client and forwards only the Blockfrost routes the app needs.
 
-## Quick Start
+## Quick start
 
-Verify your local Cardano development environment, build all components, and run the test suite:
+Requirements: [Aiken](https://aiken-lang.org) v1.1.24, [just](https://just.systems), and Node.js 20 or newer.
 
 ```bash
-# Check required toolchain dependencies (Aiken, Node.js, Just, Yaci DevKit, etc.)
-cardano-init doctor
+just build      # compile validators (emits blueprint/plutus.json) and the off-chain library
+just test       # Aiken tests, off-chain tests, and the devnet end-to-end round-trip
 
-# Build all components (compiles on-chain Aiken validators first to emit blueprint/plutus.json)
-just build
-
-# Build the blueprint and run on-chain, off-chain, and devnet integration tests
-just test
-
-# Run the local Proof-of-Concept frontend against Cardano Preprod (http://localhost:3000)
-cp .env.example .env.local   # add your DEMETER_API_KEY (or BLOCKFROST_PROJECT_ID)
-just frontend
+cp .env.example .env.local   # add DEMETER_API_KEY (or BLOCKFROST_PROJECT_ID) for Preprod
+just frontend                # http://localhost:3000
 ```
 
-## Preprod Contracts (Plutus V3)
+You need a CIP-30 wallet on **Preprod**, for example [Lace](https://www.lace.io), funded from the [Preprod faucet](https://docs.cardano.org/cardano-testnets/tools/faucet).
 
-| Contract | Policy ID / Script Hash | Preprod Address |
+## Tests
+
+| Suite | What it covers |
+|---|---|
+| `on-chain` (Aiken, 25 tests) | Thread-NFT minting rules; ADA and native-token claims; forged Merkle proofs; double-claim rejection; missing claimant signature; draining the campaign; vesting payout and attempts to bypass it; pause via settings; `UpdateRoot` authorization; close before and after the deadline; bitmap and Merkle primitives |
+| `off-chain` (Vitest) | Merkle tree and proofs, MSB-first bitmap, campaign ID derivation, min-ADA reserve sizing, refusal of claims that would break min-ADA, snapshot grouping and exclusion, exact pro-rata and equal allocation |
+| `devnet` (Yaci DevKit) | End to end on a live local chain: **create → claim with proof → double claim blocked → update root and top up → close after the deadline** |
+
+[CI](.github/workflows/ci.yml) runs `just build` and `just test` on Ubuntu with `CARDANO_INIT_REQUIRE_DEVNET=1`, so a green badge means the devnet came up and the round-trip actually ran. Yaci DevKit supports only Linux x64 and macOS arm64, so on Windows the devnet suite skips locally and runs in CI.
+
+## SDK usage
+
+```ts
+import {
+  RewardRailContract,
+  buildMerkleTree,
+  snapshotHolders,
+  allocateProRata,
+} from "rewardrail-off-chain";
+
+// 1. Who gets what: every holder of an LP token, split by balance.
+const snap = await snapshotHolders(provider, lpTokenUnit, { exclude: [treasuryAddress] });
+const plan = allocateProRata(snap.holders, 1_000_000_000n); // 1,000 ADA
+
+// 2. Commit the distribution on-chain.
+const tree = buildMerkleTree(plan.entries);
+const contract = new RewardRailContract({ provider, wallet, network: "preprod" });
+const { builtTx, campaignId, reserveLovelace } = await contract.createCampaign({
+  merkleRoot: tree.root,
+  rewardAmount: plan.allocated,
+  deadline: BigInt(Date.now() + 7 * 24 * 3600_000),
+});
+```
+
+## Preprod deployment (Plutus V3)
+
+| Contract | Policy ID / Script hash | Preprod address |
 |---|---|---|
 | **Campaign** (`campaign.mint` / `campaign.spend`) | [`107b2604a771207bd65cc01cabc2243093d85d7a88b36bf0141601d2`](https://preprod.cardanoscan.io/tokenPolicy/107b2604a771207bd65cc01cabc2243093d85d7a88b36bf0141601d2) | [`addr_test1wqg8kfsy5acjq77ktnqpe27zyscf8kza02ytx6lszstqr5s8s3qh5`](https://preprod.cardanoscan.io/address/addr_test1wqg8kfsy5acjq77ktnqpe27zyscf8kza02ytx6lszstqr5s8s3qh5) |
-| **Linear Vesting** (`ContractsLibrary` `reward_vesting.spend`) | `67a4d7b11b0d396382f06ca2550a1f6211ae517d34f4f4a56df610a3` | [`addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq`](https://preprod.cardanoscan.io/address/addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq) |
-| **Protocol Settings** (`ContractsLibrary` `protocol_settings`) | Parameterized per deployment (`seed_utxo`, `propose_auth`, `apply_auth`, `apply_delay`) | Derived from deployment UTxO |
+| **Linear vesting** (ContractsLibrary, `reward_vesting.spend`) | `67a4d7b11b0d396382f06ca2550a1f6211ae517d34f4f4a56df610a3` | [`addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq`](https://preprod.cardanoscan.io/address/addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq) |
+| **Protocol settings** (ContractsLibrary, `protocol_settings`) | Parameterized per deployment (`seed_utxo`, `propose_auth`, `apply_auth`, `apply_delay`) | Not deployed yet. The Preprod campaign above is instantiated with the settings check disabled (`settings_policy = ""`). |
 
-### Component-Level Commands
+### Component commands
 
 ```bash
 just build-on-chain     # Compile Aiken validators and update blueprint/plutus.json
-just test-on-chain      # Run Aiken unit & property tests
-just build-off-chain    # Bundle blueprint and compile MeshJS TypeScript package
-just test-off-chain     # Run off-chain Vitest unit tests
-just test-integration   # Spin up Yaci DevKit, run E2E smoke test, and tear down
-just clean              # Remove build artifacts and generated blueprint
+just test-on-chain      # Run Aiken tests
+just build-off-chain    # Bundle the blueprint and compile the MeshJS library
+just test-off-chain     # Run off-chain Vitest tests
+just test-integration   # Ephemeral Yaci devnet, end-to-end round-trip, teardown
+just clean              # Remove build artifacts and the generated blueprint
 ```
 
-## Network Configuration
+## Network configuration
 
-The default target network is **Preprod**, configured via `CARDANO_NETWORK` in [`.env`](.env):
+The default network is **Preprod** (`CARDANO_NETWORK` in [`.env`](.env)).
 
-```bash
-CARDANO_NETWORK=preprod
-```
+- **Local devnet:** `just -f devnet/Justfile dev` starts a persistent Yaci DevKit chain and writes `INDEXER_URL` to `.env`. Off-chain code then routes to it automatically.
+- **Public networks:** when `INDEXER_URL` is blank, the off-chain helpers and the frontend use Demeter's Blockfrost-compatible API with `DEMETER_API_KEY`, or Blockfrost with `BLOCKFROST_PROJECT_ID`, both from `.env.local`. Demeter ports use `https://cardano-preprod.blockfrost-m1.dmtr.host` without `/api/v0`.
 
-- **Local Devnet:** Running `just -f devnet/Justfile dev` starts a persistent Yaci DevKit chain and populates `INDEXER_URL` in `.env`; off-chain code automatically routes to it.
-- **Public Networks (`preprod` / `preview` / `mainnet`):** When `INDEXER_URL` is blank, off-chain helpers fall back to Demeter's Blockfrost-compatible API using `DEMETER_API_KEY` (set in `.env.local`; note that Demeter ports use `https://cardano-preprod.blockfrost-m1.dmtr.host` without `/api/v0`).
+## Third-party work
+
+Built on open-source components, used as dependencies and not copied into this repository:
+- [cardano-init](https://github.com/input-output-hk/cardano-init): project scaffold (the first commit);
+- [ContractsLibrary](https://github.com/input-output-hk/contracts-library): `vesting/linear` and `settings/reference`;
+- [Aiken stdlib](https://github.com/aiken-lang/stdlib);
+- [MeshJS](https://meshjs.dev);
+- [Yaci DevKit](https://devkit.yaci.xyz);
+- [Next.js](https://nextjs.org).
