@@ -1,79 +1,150 @@
 import {
   applyParamsToScript,
-  builtinByteString,
   BuiltinByteString,
   BuiltTx,
+  ConStr,
+  deserializeAddress,
   deserializeDatum,
-  Integer,
+  guard,
   IFetcher,
+  Integer,
   ISubmitter,
-  List,
   mConStr0,
   mConStr1,
+  mConStr2,
   mint,
   NetworkInput,
   output,
-  outputReference,
+  referenceInput,
   resolveScriptHash,
   spend,
-  stringToHex,
   TxBuilder,
+  TxPart,
   TxWallet,
   UTxO,
+  validity,
 } from "@meshsdk/core";
 
 import { bundledBlueprint } from "./blueprint.generated.js";
+import {
+  deriveCampaignId,
+  hashLeaf,
+  isClaimed,
+  ProofStep,
+  setClaimed,
+  verifyProof,
+} from "./merkle.js";
 
-// Core, framework-agnostic bindings for the GiftCard contract. This module has
-// no Node-only dependencies (no `fs`), so it is safe to import in a browser
-// frontend as well as a backend. The on-chain blueprint is bundled in at build
-// time from ../blueprint/plutus.json (see scripts/bundle-blueprint.mjs), so the
-// contract always knows its validators — consumers never supply them.
+// Core, framework-agnostic bindings for RewardRail. This module has no
+// Node-only dependencies (no `fs`), so it is safe to import in both the
+// Next.js frontend and Node scripts.
 
 /** Plutus language version the on-chain validators are compiled to. */
 export const LANGUAGE_VERSION = "V3" as const;
 
-/**
- * Shape of the CIP-57 blueprint produced by the on-chain `aiken build`. Only
- * the fields this library reads are named; the index signatures tolerate the
- * many other fields a real plutus.json carries (preamble, redeemer, datum, …).
- */
+/** Default recovery grace period after vesting ends (30 days in ms). */
+export const DEFAULT_VESTING_RECOVERY_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Shape of the CIP-57 blueprint produced by `aiken build`. */
 export type Blueprint = {
   validators: { title: string; compiledCode: string; [key: string]: unknown }[];
   [key: string]: unknown;
 };
 
-/** The two compiled validators the GiftCard flow needs. */
-export type GiftCardValidators = {
-  /** Compiled code of the `gift_card` minting policy. */
-  giftCard: string;
-  /** Compiled code of the `redeem` spending validator. */
-  redeem: string;
+/** Compiled validator codes extracted from the RewardRail blueprint. */
+export type RewardRailValidators = {
+  campaignMint: string;
+  campaignSpend: string;
+  rewardVesting: string;
+  protocolSettingsMint: string;
+  protocolSettingsSpend: string;
 };
 
-/** A reference to the seed UTxO that parameterises a gift card. */
-export type SeedUtxo = {
-  txHash: string;
-  outputIndex: number;
+/** On-chain state of a RewardRail campaign UTxO (mirrors `CampaignDatum`). */
+export type CampaignDatum = {
+  campaignId: string;
+  creator: string;
+  rewardPolicy: string;
+  rewardAssetName: string;
+  merkleRoot: string;
+  claimedBitmap: string;
+  totalClaimed: bigint;
+  deadline: bigint;
+  vestingDurationMs: bigint;
 };
 
-/**
- * The parameterised scripts and derived identifiers for a single gift card.
- * Useful on a frontend to display the policy id / script address without
- * building a transaction.
- */
-export type GiftCardScripts = {
-  giftCardScript: string;
-  policyId: string;
-  redeemScript: string;
-  redeemAddress: string;
-  /** The full asset unit (policy id + hex token name) of the gift-card token. */
-  unit: string;
+/** Parameterised scripts and derived addresses/hashes for RewardRail. */
+export type RewardRailScripts = {
+  campaignScript: string;
+  campaignPolicyId: string;
+  campaignAddress: string;
+  vestingScript: string;
+  vestingScriptHash: string;
+  vestingAddress: string;
+  settingsPolicyId: string;
 };
 
-// Aiken prefixes validator titles with their module name, e.g.
-// "giftcard.gift_card.mint". We match on the "<validator>.<purpose>" suffix so
-// the lookup is independent of the module (file) name.
+export type RewardRailProvider = IFetcher & ISubmitter;
+
+export type RewardRailContractInput = {
+  provider: RewardRailProvider;
+  network: NetworkInput;
+  wallet: TxWallet;
+  /** Optional `protocol_settings` policy ID (`""` disables the settings ref-input check). */
+  settingsPolicyId?: string;
+  /** Optional explicit validators (defaults to bundled blueprint). */
+  validators?: RewardRailValidators;
+};
+
+export type CreateCampaignParams = {
+  /** 32-byte hex `blake2b_256` Merkle root. */
+  merkleRoot: string;
+  /** Total reward amount to lock in base units (lovelace for ADA, or native token units). */
+  rewardAmount: bigint;
+  /** Reward asset policy ID (`""` for ADA/lovelace). */
+  rewardPolicy?: string;
+  /** Reward asset name in hex (`""` for ADA/lovelace). */
+  rewardAssetName?: string;
+  /** POSIX ms deadline after which creator can close & reclaim remaining rewards. */
+  deadline: bigint;
+  /** Linear vesting duration in ms (`0n` = instant payout; `> 0n` = ContractsLibrary vesting). */
+  vestingDurationMs?: bigint;
+  /** Optional min-ADA to accompany a native-token campaign UTxO (default 2 ADA). */
+  minAdaLovelace?: bigint;
+};
+
+export type ClaimRewardParams = {
+  /** Current on-chain UTxO of the campaign. */
+  campaignUtxo: UTxO;
+  /** Zero-based leaf index (and bit position in `claimedBitmap`). */
+  index: number;
+  /** Allocated reward amount in base units. */
+  amount: bigint;
+  /** Merkle inclusion proof for `(index, claimantVkh, amount)`. */
+  proof: ProofStep[];
+  /** Optional recipient address (defaults to the connected wallet's change address). */
+  claimantAddress?: string;
+  /** Optional `ProtocolSettings` reference UTxO (required if `settingsPolicyId` is non-empty). */
+  settingsRefUtxo?: UTxO;
+  /** Required when `vestingDurationMs > 0n`: POSIX ms timestamp for `start_time` (defaults to `Date.now() - 10_000`). */
+  nowMs?: bigint;
+};
+
+export type UpdateRootParams = {
+  campaignUtxo: UTxO;
+  newMerkleRoot: string;
+  resetBitmap?: boolean;
+  /** Optional extra reward units to top up the campaign simultaneously. */
+  topUpAmount?: bigint;
+};
+
+export type CampaignOnChain = {
+  utxo: UTxO;
+  datum: CampaignDatum;
+  remainingReward: bigint;
+  lovelace: bigint;
+};
+
 export function findValidator(blueprint: Blueprint, suffix: string): string {
   const validator = blueprint.validators.find(
     (v) => v.title === suffix || v.title.endsWith(`.${suffix}`),
@@ -87,215 +158,513 @@ export function findValidator(blueprint: Blueprint, suffix: string): string {
   return validator.compiledCode;
 }
 
-/** Pull the gift_card (mint) and redeem (spend) validators out of a blueprint. */
-export function getGiftCardValidators(blueprint: Blueprint): GiftCardValidators {
+export function getRewardRailValidators(
+  blueprint: Blueprint,
+): RewardRailValidators {
   return {
-    giftCard: findValidator(blueprint, "gift_card.mint"),
-    redeem: findValidator(blueprint, "redeem.spend"),
+    campaignMint: findValidator(blueprint, "campaign.mint"),
+    campaignSpend: findValidator(blueprint, "campaign.spend"),
+    rewardVesting: findValidator(blueprint, "reward_vesting.spend"),
+    protocolSettingsMint: findValidator(blueprint, "protocol_settings.mint"),
+    protocolSettingsSpend: findValidator(blueprint, "protocol_settings.spend"),
   };
 }
 
-/** The blueprint inlined at build time, or null if none was bundled. */
 export { bundledBlueprint };
 
-/** Whether a blueprint was bundled into this build. */
 export function hasBundledBlueprint(): boolean {
   return bundledBlueprint !== null;
 }
 
-/**
- * The GiftCard validators bundled at build time. Throws if none was bundled —
- * build the on-chain component and run the off-chain `just build`, or pass
- * `validators` to the contract explicitly.
- */
-export function getBundledValidators(): GiftCardValidators {
+export function getBundledValidators(): RewardRailValidators {
   if (bundledBlueprint === null) {
     throw new Error(
       "No blueprint was bundled into this build. Build the on-chain component " +
         "(its `just build` writes ../blueprint/plutus.json), then run the " +
-        "off-chain `just build`; or pass `validators` to GiftCardContract.",
+        "off-chain `just build`; or pass `validators` explicitly.",
     );
   }
-  return getGiftCardValidators(bundledBlueprint);
+  return getRewardRailValidators(bundledBlueprint);
 }
 
-/**
- * Where the contract reads the chain and sends transactions. Every Mesh
- * provider (BlockfrostProvider, YaciProvider, ...) is both.
- */
-export type GiftCardProvider = IFetcher & ISubmitter;
+/** Encode a `CampaignDatum` into Mesh Plutus Data (`Constr 0`). */
+export function encodeCampaignDatum(d: CampaignDatum) {
+  return mConStr0([
+    d.campaignId,
+    d.creator,
+    d.rewardPolicy,
+    d.rewardAssetName,
+    d.merkleRoot,
+    d.claimedBitmap,
+    d.totalClaimed,
+    d.deadline,
+    d.vestingDurationMs,
+  ]);
+}
 
-/**
- * The lovelace and assets to lock in a gift card, by unit (policy id + hex
- * asset name); amounts are bigint, e.g. `{ lovelace: 5_000_000n }`.
- */
-export type GiftValue = { lovelace?: bigint } & Record<string, bigint>;
+/** Decode an inline Plutus Data CBOR hex string into a `CampaignDatum`. */
+export function decodeCampaignDatum(plutusDataHex: string): CampaignDatum {
+  const constr = deserializeDatum<ConStr>(plutusDataHex);
+  const f = constr.fields;
+  if (!Array.isArray(f) || f.length !== 9) {
+    throw new Error(`Invalid CampaignDatum: expected 9 fields, got ${f?.length}`);
+  }
+  return {
+    campaignId: (f[0] as BuiltinByteString).bytes,
+    creator: (f[1] as BuiltinByteString).bytes,
+    rewardPolicy: (f[2] as BuiltinByteString).bytes,
+    rewardAssetName: (f[3] as BuiltinByteString).bytes,
+    merkleRoot: (f[4] as BuiltinByteString).bytes,
+    claimedBitmap: (f[5] as BuiltinByteString).bytes,
+    totalClaimed: BigInt((f[6] as Integer).int),
+    deadline: BigInt((f[7] as Integer).int),
+    vestingDurationMs: BigInt((f[8] as Integer).int),
+  };
+}
 
-export type GiftCardContractInput = {
-  /**
-   * Reads chain state (UTxOs, protocol parameters, cost models) and submits.
-   * Give a MeshWallet the same provider object: its UTxO reads are cached for
-   * 10 s, and a submit through this provider clears that cache.
-   */
-  provider: GiftCardProvider;
-  /**
-   * The network transactions are built for: "preview", "preprod", "mainnet",
-   * or a devnet's `customNetwork(...)`. Every address is checked against it.
-   */
-  network: NetworkInput;
-  /**
-   * The wallet that pays, gets the change, and signs: a MeshWallet (backend)
-   * or a CIP-30 wallet API (frontend).
-   */
-  wallet: TxWallet;
-};
+/** Encode a `ContractsLibrary` `VestingDatum` into Mesh Plutus Data. */
+export function encodeVestingDatum(params: {
+  beneficiaryVkh: string;
+  lockerVkh: string;
+  rewardPolicy: string;
+  rewardAssetName: string;
+  total: bigint;
+  startTimeMs: bigint;
+  endTimeMs: bigint;
+  recoveryTimeMs: bigint;
+}) {
+  return mConStr0([
+    mConStr0([params.beneficiaryVkh]), // VerificationKey(beneficiary)
+    mConStr0([params.lockerVkh]), // VerificationKey(locker)
+    [
+      mConStr0([
+        params.rewardPolicy,
+        params.rewardAssetName,
+        params.total,
+      ]),
+    ],
+    params.startTimeMs,
+    params.endTimeMs,
+    params.recoveryTimeMs,
+  ]);
+}
 
-export class GiftCardContract {
-  private readonly provider: GiftCardProvider;
+/** Extract the 28-byte payment verification key hash from a bech32 address. */
+export function addressToPaymentVkh(bech32Address: string): string {
+  const { pubKeyHash } = deserializeAddress(bech32Address);
+  if (!pubKeyHash || pubKeyHash.length !== 56) {
+    throw new Error(`Address has no 28-byte payment key hash: ${bech32Address}`);
+  }
+  return pubKeyHash;
+}
+
+function getUtxoAssetQuantity(
+  utxo: UTxO,
+  policy: string,
+  assetNameHex: string,
+): bigint {
+  const unit = policy === "" ? "lovelace" : policy + assetNameHex;
+  const entry = utxo.output.amount.find((a) => a.unit === unit);
+  return entry ? BigInt(entry.quantity) : 0n;
+}
+
+export class RewardRailContract {
+  private readonly provider: RewardRailProvider;
   private readonly wallet: TxWallet;
   private readonly builder: TxBuilder;
-  private readonly giftCardCompiledCode: string;
-  private readonly redeemCompiledCode: string;
+  private readonly validators: RewardRailValidators;
+  private readonly settingsPolicyId: string;
 
-  constructor(input: GiftCardContractInput) {
+  constructor(input: RewardRailContractInput) {
     this.provider = input.provider;
     this.wallet = input.wallet;
-    // One builder builds every transaction. It reads protocol parameters and
-    // cost models from the provider, and works out the scripts' execution
-    // units with Mesh's local evaluator: no provider evaluation endpoint needed.
-    this.builder = new TxBuilder({ network: input.network, provider: input.provider });
-    const validators = getBundledValidators();
-    this.giftCardCompiledCode = validators.giftCard;
-    this.redeemCompiledCode = validators.redeem;
-  }
-
-  /** Apply the (token name, seed UTxO) parameters to the one-shot mint policy. */
-  private giftCardCbor(
-    tokenNameHex: string,
-    utxoTxHash: string,
-    utxoTxId: number,
-  ): string {
-    return applyParamsToScript(
-      this.giftCardCompiledCode,
-      [builtinByteString(tokenNameHex), outputReference(utxoTxHash, utxoTxId)],
-      "JSON",
-    );
-  }
-
-  /** Apply the (token name, policy id) parameters to the redeem spend script. */
-  private redeemCbor(tokenNameHex: string, policyId: string): string {
-    return applyParamsToScript(this.redeemCompiledCode, [tokenNameHex, policyId]);
+    this.settingsPolicyId = input.settingsPolicyId ?? "";
+    this.builder = new TxBuilder({
+      network: input.network,
+      provider: input.provider,
+    });
+    this.validators = input.validators ?? getBundledValidators();
   }
 
   /**
-   * Derive the parameterised scripts, policy id, and redeem address for a gift
-   * card seeded by `seedUtxo`. Pure: no wallet or network access, so it is safe
-   * to call from a frontend to preview an address.
+   * Derive the parameterised campaign script, policy ID, script address, and
+   * `ContractsLibrary` linear vesting script hash/address. Pure — no network
+   * or wallet access needed.
    */
-  getScripts(tokenName: string, seedUtxo: SeedUtxo): GiftCardScripts {
-    const tokenNameHex = stringToHex(tokenName);
-    const giftCardScript = this.giftCardCbor(
-      tokenNameHex,
-      seedUtxo.txHash,
-      seedUtxo.outputIndex,
+  getScripts(): RewardRailScripts {
+    const vestingScript = this.validators.rewardVesting;
+    const vestingScriptHash = resolveScriptHash(
+      vestingScript,
+      LANGUAGE_VERSION,
     );
-    const policyId = resolveScriptHash(giftCardScript, LANGUAGE_VERSION);
-    const redeemScript = this.redeemCbor(tokenNameHex, policyId);
+    const vestingAddress = this.builder.scriptAddress({
+      code: vestingScript,
+      version: LANGUAGE_VERSION,
+    });
+
+    const campaignScript = applyParamsToScript(this.validators.campaignMint, [
+      this.settingsPolicyId,
+      vestingScriptHash,
+    ]);
+    const campaignPolicyId = resolveScriptHash(
+      campaignScript,
+      LANGUAGE_VERSION,
+    );
+    const campaignAddress = this.builder.scriptAddress({
+      code: campaignScript,
+      version: LANGUAGE_VERSION,
+    });
+
     return {
-      giftCardScript,
-      policyId,
-      redeemScript,
-      redeemAddress: this.builder.scriptAddress({
-        code: redeemScript,
-        version: LANGUAGE_VERSION,
-      }),
-      unit: policyId + tokenNameHex,
+      campaignScript,
+      campaignPolicyId,
+      campaignAddress,
+      vestingScript,
+      vestingScriptHash,
+      vestingAddress,
+      settingsPolicyId: this.settingsPolicyId,
     };
   }
 
   /**
-   * Build a transaction that mints a unique gift-card token and locks
-   * `giftValue` at the redeem script address. Returns the built, UNSIGNED
-   * transaction: `await built.sign()` then `await built.submit()` (the wallet
-   * signs), or hand `built.tx` to your own signer.
+   * Create and fund a new RewardRail campaign.
+   * Mints a one-shot thread NFT (`campaign_id`) and locks the reward funds +
+   * initial `CampaignDatum` at the campaign script address.
    */
-  createGiftCard = async (
-    tokenName: string,
-    giftValue: GiftValue,
-  ): Promise<BuiltTx> => {
-    // The one-shot policy is parameterised by a UTxO the transaction spends,
-    // so the token can never be minted again: take one of the wallet's.
-    const { utxos } = await this.builder.readPayer(this.wallet);
+  createCampaign = async (
+    params: CreateCampaignParams,
+  ): Promise<{ builtTx: BuiltTx; campaignId: string; datum: CampaignDatum }> => {
+    const { utxos, changeAddress } = await this.builder.readPayer(this.wallet);
     const seed = utxos[0];
     if (seed === undefined) throw new Error("No UTxOs found in wallet");
-    const tokenNameHex = stringToHex(tokenName);
-    const { giftCardScript, redeemAddress, unit } = this.getScripts(tokenName, seed);
 
-    return this.builder.build(
+    const creatorVkh = addressToPaymentVkh(changeAddress);
+    const rewardPolicy = params.rewardPolicy ?? "";
+    const rewardAssetName = params.rewardAssetName ?? "";
+    const vestingDurationMs = params.vestingDurationMs ?? 0n;
+    const campaignId = deriveCampaignId(seed.txHash, seed.outputIndex);
+
+    const { campaignScript, campaignPolicyId, campaignAddress } =
+      this.getScripts();
+    const threadUnit = campaignPolicyId + campaignId;
+
+    const datum: CampaignDatum = {
+      campaignId,
+      creator: creatorVkh,
+      rewardPolicy,
+      rewardAssetName,
+      merkleRoot: params.merkleRoot.toLowerCase(),
+      claimedBitmap: "",
+      totalClaimed: 0n,
+      deadline: params.deadline,
+      vestingDurationMs,
+    };
+
+    const lockedValue: Record<string, bigint> =
+      rewardPolicy === ""
+        ? { lovelace: params.rewardAmount, [threadUnit]: 1n }
+        : {
+            lovelace: params.minAdaLovelace ?? 2_000_000n,
+            [rewardPolicy + rewardAssetName]: params.rewardAmount,
+            [threadUnit]: 1n,
+          };
+
+    const builtTx = await this.builder.build(
       [
         spend.pubKey({ utxo: seed, label: "seed" }),
         mint.plutus({
-          script: { code: giftCardScript, version: LANGUAGE_VERSION },
-          redeemer: { data: mConStr0([]) },
-          assets: { [tokenNameHex]: 1n },
+          script: { code: campaignScript, version: LANGUAGE_VERSION },
+          redeemer: {
+            data: mConStr0([mConStr0([seed.txHash, seed.outputIndex])]),
+          },
+          assets: { [campaignId]: 1n },
         }),
         output({
-          address: redeemAddress,
-          value: { ...giftValue, [unit]: 1n },
-          // The redeem side re-derives the scripts from this datum.
-          datum: {
-            type: "inline",
-            data: [seed.txHash, seed.outputIndex, tokenNameHex],
-          },
-          label: "giftCard",
+          address: campaignAddress,
+          value: lockedValue,
+          datum: { type: "inline", data: encodeCampaignDatum(datum) },
+          label: "campaign",
         }),
       ],
       { payer: this.wallet },
     );
+
+    return { builtTx, campaignId, datum };
   };
 
   /**
-   * Build a transaction that burns a gift-card token and releases the locked
-   * assets to the wallet. `giftCardUtxo` is the UTxO sitting at the redeem
-   * script address (see `getGiftCardUtxo`). Returns the built, UNSIGNED
-   * transaction, as `createGiftCard` does.
+   * Claim allocated rewards from a campaign UTxO using a `blake2b_256` Merkle
+   * inclusion proof. Enforces anti-double-claim via bitmap and routes funds
+   * either directly to the claimant or into `ContractsLibrary` `reward_vesting`.
    */
-  redeemGiftCard = async (giftCardUtxo: UTxO): Promise<BuiltTx> => {
-    const inlineDatum = deserializeDatum<List>(
-      giftCardUtxo.output.plutusData!,
-    ).list;
-    const paramTxHash = (inlineDatum[0] as BuiltinByteString).bytes;
-    const paramTxId = Number((inlineDatum[1] as Integer).int);
-    const tokenNameHex = (inlineDatum[2] as BuiltinByteString).bytes;
+  claimReward = async (params: ClaimRewardParams): Promise<BuiltTx> => {
+    const { changeAddress } = await this.builder.readPayer(this.wallet);
+    const recipientAddr = params.claimantAddress ?? changeAddress;
+    const claimantVkh = addressToPaymentVkh(recipientAddr);
 
-    const giftCardScript = this.giftCardCbor(tokenNameHex, paramTxHash, paramTxId);
-    const policyId = resolveScriptHash(giftCardScript, LANGUAGE_VERSION);
-    const redeemScript = this.redeemCbor(tokenNameHex, policyId);
+    if (!params.campaignUtxo.output.plutusData) {
+      throw new Error("Campaign UTxO is missing inline CampaignDatum");
+    }
+    const datum = decodeCampaignDatum(params.campaignUtxo.output.plutusData);
+
+    // Fail fast off-chain before spending fees/evaluation.
+    if (isClaimed(datum.claimedBitmap, params.index)) {
+      throw new Error(`Reward index ${params.index} has already been claimed`);
+    }
+    const leaf = hashLeaf(params.index, claimantVkh, params.amount);
+    if (!verifyProof(leaf, params.proof, datum.merkleRoot)) {
+      throw new Error("Invalid Merkle inclusion proof for this claimant/amount");
+    }
+
+    const { campaignScript, campaignPolicyId, campaignAddress, vestingAddress } =
+      this.getScripts();
+    const threadUnit = campaignPolicyId + datum.campaignId;
+
+    const currentLovelace = getUtxoAssetQuantity(params.campaignUtxo, "", "");
+    const currentReward = getUtxoAssetQuantity(
+      params.campaignUtxo,
+      datum.rewardPolicy,
+      datum.rewardAssetName,
+    );
+    if (currentReward < params.amount) {
+      throw new Error(
+        `Campaign UTxO has insufficient reward balance (${currentReward} < ${params.amount})`,
+      );
+    }
+
+    const updatedDatum: CampaignDatum = {
+      ...datum,
+      claimedBitmap: setClaimed(datum.claimedBitmap, params.index),
+      totalClaimed: datum.totalClaimed + params.amount,
+    };
+
+    const remainingReward = currentReward - params.amount;
+    const contValue: Record<string, bigint> =
+      datum.rewardPolicy === ""
+        ? { lovelace: currentLovelace - params.amount, [threadUnit]: 1n }
+        : {
+            lovelace: currentLovelace,
+            [threadUnit]: 1n,
+            ...(remainingReward > 0n
+              ? { [datum.rewardPolicy + datum.rewardAssetName]: remainingReward }
+              : {}),
+          };
+
+    const proofData = params.proof.map((step) =>
+      step.side === "Left" ? mConStr0([step.hash]) : mConStr1([step.hash]),
+    );
+    const claimRedeemer = mConStr0([
+      params.index,
+      claimantVkh,
+      params.amount,
+      proofData,
+    ]);
+
+    const parts: TxPart[] = [
+      spend.plutus({
+        utxo: params.campaignUtxo,
+        script: { code: campaignScript, version: LANGUAGE_VERSION },
+        redeemer: { data: claimRedeemer },
+        label: "campaign",
+      }),
+      output({
+        address: campaignAddress,
+        value: contValue,
+        datum: { type: "inline", data: encodeCampaignDatum(updatedDatum) },
+        label: "campaignContinuation",
+      }),
+      guard.pubKey({ keyHash: claimantVkh }),
+    ];
+
+    if (params.settingsRefUtxo) {
+      parts.push(referenceInput({ utxo: params.settingsRefUtxo }));
+    }
+
+    if (datum.vestingDurationMs === 0n) {
+      const payoutValue: Record<string, bigint> =
+        datum.rewardPolicy === ""
+          ? { lovelace: params.amount }
+          : {
+              lovelace: 2_000_000n,
+              [datum.rewardPolicy + datum.rewardAssetName]: params.amount,
+            };
+      parts.push(
+        output({
+          address: recipientAddr,
+          value: payoutValue,
+          label: "claimantPayout",
+        }),
+      );
+    } else {
+      const nowMs = params.nowMs ?? BigInt(Date.now() - 10_000);
+      const endMs = nowMs + datum.vestingDurationMs;
+      const recoveryMs = endMs + BigInt(DEFAULT_VESTING_RECOVERY_GRACE_MS);
+
+      const vestingValue: Record<string, bigint> =
+        datum.rewardPolicy === ""
+          ? { lovelace: params.amount }
+          : {
+              lovelace: 2_000_000n,
+              [datum.rewardPolicy + datum.rewardAssetName]: params.amount,
+            };
+      parts.push(
+        validity({ from: nowMs }),
+        output({
+          address: vestingAddress,
+          value: vestingValue,
+          datum: {
+            type: "inline",
+            data: encodeVestingDatum({
+              beneficiaryVkh: claimantVkh,
+              lockerVkh: datum.creator,
+              rewardPolicy: datum.rewardPolicy,
+              rewardAssetName: datum.rewardAssetName,
+              total: params.amount,
+              startTimeMs: nowMs,
+              endTimeMs: endMs,
+              recoveryTimeMs: recoveryMs,
+            }),
+          },
+          label: "vestingPayout",
+        }),
+      );
+    }
+
+    return this.builder.build(parts, { payer: this.wallet });
+  };
+
+  /**
+   * Publish a new Merkle root (e.g. next epoch distribution) and optionally
+   * top up campaign funds or reset the claim bitmap. Creator-only.
+   */
+  updateRoot = async (params: UpdateRootParams): Promise<BuiltTx> => {
+    if (!params.campaignUtxo.output.plutusData) {
+      throw new Error("Campaign UTxO is missing inline CampaignDatum");
+    }
+    const datum = decodeCampaignDatum(params.campaignUtxo.output.plutusData);
+    const resetBitmap = params.resetBitmap ?? false;
+    const topUp = params.topUpAmount ?? 0n;
+
+    const { campaignScript, campaignPolicyId, campaignAddress } =
+      this.getScripts();
+    const threadUnit = campaignPolicyId + datum.campaignId;
+
+    const currentLovelace = getUtxoAssetQuantity(params.campaignUtxo, "", "");
+    const currentReward = getUtxoAssetQuantity(
+      params.campaignUtxo,
+      datum.rewardPolicy,
+      datum.rewardAssetName,
+    );
+
+    const updatedDatum: CampaignDatum = {
+      ...datum,
+      merkleRoot: params.newMerkleRoot.toLowerCase(),
+      claimedBitmap: resetBitmap ? "" : datum.claimedBitmap,
+    };
+
+    const contValue: Record<string, bigint> =
+      datum.rewardPolicy === ""
+        ? { lovelace: currentLovelace + topUp, [threadUnit]: 1n }
+        : {
+            lovelace: currentLovelace,
+            [threadUnit]: 1n,
+            [datum.rewardPolicy + datum.rewardAssetName]: currentReward + topUp,
+          };
 
     return this.builder.build(
       [
         spend.plutus({
-          utxo: giftCardUtxo,
-          script: { code: redeemScript, version: LANGUAGE_VERSION },
-          redeemer: { data: "" },
-          label: "giftCard",
+          utxo: params.campaignUtxo,
+          script: { code: campaignScript, version: LANGUAGE_VERSION },
+          redeemer: {
+            data: mConStr1([
+              params.newMerkleRoot.toLowerCase(),
+              resetBitmap ? mConStr1([]) : mConStr0([]),
+            ]),
+          },
+          label: "campaign",
         }),
-        mint.plutus({
-          script: { code: giftCardScript, version: LANGUAGE_VERSION },
-          redeemer: { data: mConStr1([]) },
-          assets: { [tokenNameHex]: -1n },
+        output({
+          address: campaignAddress,
+          value: contValue,
+          datum: { type: "inline", data: encodeCampaignDatum(updatedDatum) },
+          label: "campaignContinuation",
         }),
+        guard.pubKey({ keyHash: datum.creator }),
       ],
       { payer: this.wallet },
     );
   };
 
   /**
-   * Find the gift-card UTxO produced by a `createGiftCard` transaction: the
-   * output carrying an inline datum (the one locked at the redeem address).
+   * Close an expired campaign after `deadline`, burning its thread NFT and
+   * reclaiming all remaining locked funds back to the creator wallet.
    */
-  getGiftCardUtxo = async (txHash: string): Promise<UTxO | undefined> => {
+  closeCampaign = async (
+    campaignUtxo: UTxO,
+    nowMs?: bigint,
+  ): Promise<BuiltTx> => {
+    if (!campaignUtxo.output.plutusData) {
+      throw new Error("Campaign UTxO is missing inline CampaignDatum");
+    }
+    const datum = decodeCampaignDatum(campaignUtxo.output.plutusData);
+    const { campaignScript } = this.getScripts();
+    const validFrom = nowMs ?? datum.deadline + 1_000n;
+
+    return this.builder.build(
+      [
+        spend.plutus({
+          utxo: campaignUtxo,
+          script: { code: campaignScript, version: LANGUAGE_VERSION },
+          redeemer: { data: mConStr2([]) },
+          label: "campaign",
+        }),
+        mint.plutus({
+          script: { code: campaignScript, version: LANGUAGE_VERSION },
+          redeemer: { data: mConStr1([datum.campaignId]) },
+          assets: { [datum.campaignId]: -1n },
+        }),
+        validity({ from: validFrom }),
+        guard.pubKey({ keyHash: datum.creator }),
+      ],
+      { payer: this.wallet },
+    );
+  };
+
+  /** Find the campaign UTxO produced by a given transaction hash. */
+  getCampaignUtxo = async (txHash: string): Promise<UTxO | undefined> => {
     const utxos = await this.provider.fetchUTxOs(txHash);
-    return utxos.find((u) => u.output.plutusData !== undefined);
+    const { campaignAddress } = this.getScripts();
+    return utxos.find(
+      (u) =>
+        u.output.address === campaignAddress &&
+        u.output.plutusData !== undefined,
+    );
+  };
+
+  /** Fetch and decode all live campaigns locked at `campaignAddress`. */
+  fetchCampaigns = async (): Promise<CampaignOnChain[]> => {
+    const { campaignAddress } = this.getScripts();
+    const utxos = await this.provider.fetchAddressUTxOs(campaignAddress);
+    const campaigns: CampaignOnChain[] = [];
+    for (const utxo of utxos) {
+      if (!utxo.output.plutusData) continue;
+      try {
+        const datum = decodeCampaignDatum(utxo.output.plutusData);
+        campaigns.push({
+          utxo,
+          datum,
+          remainingReward: getUtxoAssetQuantity(
+            utxo,
+            datum.rewardPolicy,
+            datum.rewardAssetName,
+          ),
+          lovelace: getUtxoAssetQuantity(utxo, "", ""),
+        });
+      } catch {
+        // Ignore non-campaign UTxOs sent to the script address.
+      }
+    }
+    return campaigns;
   };
 }

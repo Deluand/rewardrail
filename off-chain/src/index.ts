@@ -1,9 +1,8 @@
-// Library entry point. Re-exports the framework-agnostic core so the package
-// can be imported from a backend or a frontend:
+// Library entry point. Re-exports the framework-agnostic RewardRail core so
+// the package can be imported from a backend or the Next.js frontend:
 //
-//   import { GiftCardContract, getGiftCardValidators } from "rewardrail-off-chain";
+//   import { RewardRailContract, buildMerkleTree } from "rewardrail-off-chain";
 //
-// Node-only helpers (reading the blueprint from disk, building a wallet from
-// environment variables) live behind the "rewardrail-off-chain/node"
-// subpath so they never reach a browser bundle.
+// Node-only helpers live behind "rewardrail-off-chain/node".
 export * from "./contract.js";
+export * from "./merkle.js";

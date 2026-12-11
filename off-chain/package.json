@@ -1,7 +1,7 @@
 {
   "name": "rewardrail-off-chain",
   "version": "0.0.0",
-  "description": "Off-chain GiftCard bindings for rewardrail — importable as a library",
+  "description": "Off-chain RewardRail Merkle engine & MeshJS bindings — importable as a library",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -32,6 +32,7 @@
   },
   "dependencies": {
     "@meshsdk/core": "2.0.1",
+    "@noble/hashes": "^1.8.0",
     "dotenv": "^16.4.0"
   },
   "devDependencies": {
