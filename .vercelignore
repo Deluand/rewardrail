@@ -1,0 +1,15 @@
+# Uploaded to Vercel: the frontend plus the off-chain library and the built
+# blueprint it bundles. Never upload secrets or local build output.
+.git
+**/node_modules
+**/.next
+**/dist
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+on-chain/build
+devnet
+.github
+todo.md
