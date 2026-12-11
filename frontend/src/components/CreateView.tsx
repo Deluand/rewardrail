@@ -59,8 +59,10 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
   const total = checked.reduce((s, c) => s + (c.lovelace ?? 0n), 0n);
   const tree = useMemo(() => (entries.length > 0 ? buildMerkleTree(entries) : null), [JSON.stringify(entries, (_, v) => (typeof v === "bigint" ? v.toString() : v))]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const fundLovelace = fundTouched ? parseAda(fund) : total > 2_000_000n ? total : parseAda(fund);
-  const shownFund = fundTouched ? fund : total > 2_000_000n ? (Number(total) / 1_000_000).toString() : fund;
+  const fundLovelace = fundTouched ? parseAda(fund) : total > 0n ? total : parseAda(fund);
+  const shownFund = fundTouched ? fund : total > 0n ? (Number(total) / 1_000_000).toString() : fund;
+  const reserve = rr.reserveLovelace ?? null;
+  const locked = fundLovelace !== null && reserve !== null ? fundLovelace + BigInt(reserve) : null;
 
   const hours = deadline === "custom" ? Number(customHours) : Number(deadline);
   const hoursValid = Number.isFinite(hours) && hours > 0;
@@ -79,17 +81,19 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
           ? "Enter an amount for every recipient"
           : duplicate
             ? "Each address can appear only once"
-            : !fundLovelace || fundLovelace < 2_000_000n
-              ? "Fund at least 2 tADA"
+            : !fundLovelace
+              ? "Enter how much to fund"
               : fundLovelace < total
                 ? "Funding is below the total promised"
                 : !hoursValid
                   ? "Choose a deadline"
                   : !vestingValid
                     ? "Set a vesting duration"
-                    : fundLovelace > rr.wallet.lovelace
-                      ? "Not enough tADA in your wallet"
-                      : null;
+                    : reserve === null
+                      ? "Reading network parameters…"
+                      : locked! > rr.wallet.lovelace
+                        ? "Not enough tADA in your wallet"
+                        : null;
 
   const update = (id: number, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   const myAddressListed = !!rr.wallet && rows.some((r) => r.address.trim() === rr.wallet!.address);
@@ -256,6 +260,31 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
           </div>
         </div>
 
+        {/* What actually gets locked */}
+        <div className="rounded-lg bg-sunken px-4 py-3 text-label font-normal">
+          <dl className="space-y-1.5">
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-ink-3">Rewards</dt>
+              <dd className="tabular text-ink-2">{fundLovelace ? formatAda(fundLovelace) : "—"}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <dt className="text-ink-3">
+                Min-ADA reserve
+                <span className="ml-1.5 text-ink-3/80">· returned when you close</span>
+              </dt>
+              <dd className="tabular text-ink-2">{reserve !== null ? formatAda(reserve) : "…"}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-3 border-t border-hairline pt-1.5">
+              <dt className="font-medium text-ink-2">Total locked</dt>
+              <dd className="tabular font-medium text-ink">{locked !== null ? formatAda(locked) : "—"}</dd>
+            </div>
+          </dl>
+          <p className="mt-2 text-ink-3">
+            Cardano requires every contract output to hold a minimum of ADA. The reserve keeps the campaign alive until
+            the last claim, so every recipient can be paid in full.
+          </p>
+        </div>
+
         {/* Terms */}
         <div className="rounded-lg bg-sunken p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -346,7 +375,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
           </Button>
         ) : (
           <Button size="lg" disabled={rr.busy} onClick={() => void submit()}>
-            Fund campaign · {formatAda(fundLovelace!)}
+            Lock {formatAda(locked!)} in campaign
           </Button>
         )}
         {rr.wallet && !blocker && fundLovelace! > total && total > 0n && (
