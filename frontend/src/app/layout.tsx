@@ -1,20 +1,26 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
+const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-mono", display: "swap" });
+
 export const metadata: Metadata = {
-  title: "RewardRail — Verifiable Merkle Reward Distribution (Cardano Preprod)",
+  title: "RewardRail · Verifiable rewards on Cardano",
   description:
-    "Proof-of-concept dApp for RewardRail: on-chain incentive campaigns with blake2b_256 Merkle proofs, bitmap anti-double-claim, and ContractsLibrary linear vesting on Cardano Preprod.",
+    "Fund reward campaigns and claim your share with a Merkle proof. On-chain, verifiable, on Cardano Preprod.",
 };
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export const viewport: Viewport = {
+  themeColor: "#0E1014",
+  width: "device-width",
+  initialScale: 1,
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body className="min-h-screen antialiased">{children}</body>
+    <html lang="en" className={`${inter.variable} ${mono.variable}`}>
+      <body className="min-h-screen">{children}</body>
     </html>
   );
 }

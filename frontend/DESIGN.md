@@ -9,7 +9,7 @@ colors:
   hairline: "#262B35"
   text-primary: "#F2F4F8"
   text-secondary: "#9AA3B2"
-  text-tertiary: "#5F6878"
+  text-tertiary: "#7E8899"
   cardano-blue: "#0033AD"
   action-blue: "#2659E8"
   action-blue-hover: "#3468F5"
@@ -155,7 +155,7 @@ A near-black, slightly cool neutral scale with one saturated blue for action and
 - **Hairline** (#262B35): 1px outlines on outlined panels and dividers in tables.
 - **Text Primary** (#F2F4F8): amounts, headings, button labels.
 - **Text Secondary** (#9AA3B2): field labels, metadata, inactive tabs.
-- **Text Tertiary** (#5F6878): placeholders ("0"), disabled labels, fiat sub-values.
+- **Text Tertiary** (#7E8899): placeholders ("0"), disabled labels, fiat sub-values.
 
 ### Status
 - **Positive** (#3FCF8E): confirmed on-chain states, such as "Claimed", "Confirmed in block", or a bit set in the bitmap.
