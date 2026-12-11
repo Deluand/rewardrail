@@ -107,7 +107,7 @@ export function friendlyError(e: unknown): string {
 /** Remembers which wallet the user last connected (its id only, nothing private). */
 const LAST_WALLET_KEY = "rewardrail_last_wallet_v1";
 
-type CardanoInjected = Record<string, { isEnabled?: () => Promise<boolean> } | undefined>;
+type CardanoInjected = Record<string, object | undefined>;
 
 /** Wallet extensions inject `window.cardano` asynchronously; wait briefly for the one we need. */
 async function waitForInjectedWallet(walletId: string, timeoutMs = 2500) {
@@ -232,8 +232,10 @@ export function useRewardRail() {
     setWallet(null);
   };
 
-  // Restore the last wallet on load, without a popup, only if the user already
-  // authorized this site in that wallet (CIP-30 `isEnabled`). Otherwise, show Connect.
+  // Restore the last wallet on load. Some wallets (Lace) report `isEnabled() === false`
+  // after a reload even for a site they keep authorized, so we call `enable()` directly,
+  // as Mesh's `persist` option does: an authorized wallet answers without a popup, and an
+  // unauthorized one asks once. A failed or rejected restore forgets the wallet.
   useEffect(() => {
     let saved: { id: string; name: string; icon: string } | null = null;
     try {
@@ -248,21 +250,24 @@ export function useRewardRail() {
     (async () => {
       try {
         const injected = await waitForInjectedWallet(last.id);
-        const authorized = injected?.isEnabled ? await injected.isEnabled() : false;
         if (cancelled) return;
-        if (!authorized) {
+        if (!injected) {
           localStorage.removeItem(LAST_WALLET_KEY);
           return;
         }
-        await connectWallet(last.id, last.name, last.icon, { silent: true });
+        const ok = await connectWallet(last.id, last.name, last.icon, { silent: true });
+        if (!ok) localStorage.removeItem(LAST_WALLET_KEY);
       } catch {
         // Stay disconnected; the Connect button still works.
       } finally {
         if (!cancelled) setRestoring(false);
       }
     })();
+    // Never hold the top bar on a placeholder for long (e.g. a wallet popup left open).
+    const giveUp = setTimeout(() => setRestoring(false), 4000);
     return () => {
       cancelled = true;
+      clearTimeout(giveUp);
     };
     // Runs once per page load.
     // eslint-disable-next-line react-hooks/exhaustive-deps
