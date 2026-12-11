@@ -1,10 +1,10 @@
-# RewardRail — Merkl for Cardano
+# RewardRail — Verifiable Merkle Reward Distribution for Cardano
 
 Open on-chain incentive infrastructure and verifiable reward distribution for Cardano DeFi protocols. Built for the **Cardano Developer Experience Hackathon**.
 
 ## Overview
 
-**RewardRail** brings a Merkl-style incentive and reward distribution rail to Cardano:
+**RewardRail** is an open, Merkle-tree-based incentive and reward distribution rail for Cardano:
 
 1. **Create & Fund Campaigns:** Protocols launch incentive campaigns funded with ADA or Cardano native tokens, configuring campaign parameters and protocol-level guardrails.
 2. **Track Participation & Compute Rewards:** Off-chain indexers and calculators measure user participation (LP positions, staking, lending, or custom metrics) and compute deterministic reward allocations per epoch or campaign period.
@@ -74,4 +74,4 @@ CARDANO_NETWORK=preprod
 ```
 
 - **Local Devnet:** Running `just -f devnet/Justfile dev` starts a persistent Yaci DevKit chain and populates `INDEXER_URL` in `.env`; off-chain code automatically routes to it.
-- **Public Networks (`preprod` / `preview` / `mainnet`):** When `INDEXER_URL` is blank, off-chain helpers fall back to Demeter's Blockfrost-compatible API using `DEMETER_API_KEY` (set in `.env.local`).
+- **Public Networks (`preprod` / `preview` / `mainnet`):** When `INDEXER_URL` is blank, off-chain helpers fall back to Demeter's Blockfrost-compatible API using `DEMETER_API_KEY` (set in `.env.local`; note that Demeter ports use `https://cardano-preprod.blockfrost-m1.dmtr.host` without `/api/v0`).

@@ -21,5 +21,5 @@ against: if the code and the spec disagree, one of them is wrong.
 
 ## Documents
 
-- [`giftcard.md`](giftcard.md): the gift-card example protocol shipped with the
-  generated project. Replace it with your own protocol's spec.
+- [`rewardrail.md`](rewardrail.md): RewardRail incentive campaigns, `blake2b_256` Merkle claims, anti-double-claim bitmap, and `ContractsLibrary` (`vesting` & `settings`) integration.
+- [`giftcard.md`](giftcard.md): the original template gift-card example (to be removed once off-chain migrates to RewardRail).
