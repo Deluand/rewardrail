@@ -3,7 +3,7 @@
 import type { RewardRail } from "@/hooks/useRewardRail";
 import { formatAdaNumber, shortAddress } from "@/lib/format";
 import { ArrowUpRight, ChevronDown, Copy, Layers, Logout, LogoMark, PlusCircle, Wallet } from "./ui/icons";
-import { Button, cx, explorer, Sheet, useCopy, usePopover } from "./ui/primitives";
+import { Button, cx, explorer, Sheet, Skeleton, useCopy, usePopover } from "./ui/primitives";
 
 export type View = "campaigns" | "create";
 
@@ -55,7 +55,9 @@ export function TopBar({
 
         <div className="ml-auto flex items-center gap-2">
           <NetworkChip rr={rr} />
-          {rr.wallet ? <AccountMenu rr={rr} /> : (
+          {rr.wallet ? <AccountMenu rr={rr} /> : rr.restoring ? (
+            <Skeleton className="h-10 w-32 rounded-full" />
+          ) : (
             <Button size="md" onClick={onOpenWallets} icon={<Wallet className="h-4 w-4" />}>
               Connect
             </Button>
