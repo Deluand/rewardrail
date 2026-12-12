@@ -179,7 +179,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
                       autoComplete="off"
                       aria-invalid={!!r.addressError}
                       className={cx(
-                        "h-11 w-full rounded-sm bg-canvas px-3 font-mono text-[0.8125rem] text-ink outline-none transition-shadow focus:ring-2 focus:ring-action",
+                        "h-11 w-full rounded-sm bg-canvas px-3 font-mono text-[0.8125rem] text-ink outline-hidden transition-shadow focus:ring-2 focus:ring-action",
                         r.addressError && "ring-1 ring-critical/60",
                       )}
                     />
@@ -196,7 +196,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
                       placeholder="0"
                       aria-invalid={!!r.amountError}
                       className={cx(
-                        "tabular h-11 w-full rounded-sm bg-canvas pl-3 pr-12 text-right text-[0.9375rem] text-ink outline-none focus:ring-2 focus:ring-action",
+                        "tabular h-11 w-full rounded-sm bg-canvas pl-3 pr-12 text-right text-[0.9375rem] text-ink outline-hidden focus:ring-2 focus:ring-action",
                         r.amountError && "ring-1 ring-critical/60",
                       )}
                     />
@@ -280,7 +280,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
               }}
               inputMode="decimal"
               placeholder="0"
-              className="tabular min-w-0 flex-1 bg-transparent text-display text-ink outline-none"
+              className="tabular min-w-0 flex-1 bg-transparent text-display text-ink outline-hidden"
             />
             <span className="rounded-full bg-raised px-3 py-1.5 text-label text-ink">tADA</span>
           </div>
@@ -368,7 +368,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
                 value={customHours}
                 onChange={(e) => setCustomHours(e.target.value)}
                 inputMode="decimal"
-                className="tabular h-10 w-24 rounded-sm bg-canvas px-3 text-right text-ink outline-none focus:ring-2 focus:ring-action"
+                className="tabular h-10 w-24 rounded-sm bg-canvas px-3 text-right text-ink outline-hidden focus:ring-2 focus:ring-action"
               />
               <span className="text-label font-normal text-ink-2">hours from now</span>
             </div>
@@ -401,7 +401,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
                 value={vestingMinutes}
                 onChange={(e) => setVestingMinutes(e.target.value)}
                 inputMode="numeric"
-                className="tabular h-10 w-24 rounded-sm bg-canvas px-3 text-right text-ink outline-none focus:ring-2 focus:ring-action"
+                className="tabular h-10 w-24 rounded-sm bg-canvas px-3 text-right text-ink outline-hidden focus:ring-2 focus:ring-action"
               />
               <span className="text-label font-normal text-ink-2">minutes to unlock fully</span>
             </div>

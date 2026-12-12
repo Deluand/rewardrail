@@ -7,14 +7,18 @@ let envLoaded = false;
 function ensureRootEnvLoaded() {
   if (envLoaded) return;
   envLoaded = true;
+  // Local development reads the repo-root env files. On a host (Vercel) the
+  // variables come from the platform, so these paths are excluded from tracing.
   const candidates = [
-    resolve(process.cwd(), "..", ".env.local"),
-    resolve(process.cwd(), "..", ".env"),
-    resolve(process.cwd(), ".env.local"),
-    resolve(process.cwd(), ".env"),
+    resolve(/*turbopackIgnore: true*/ process.cwd(), "..", ".env.local"),
+    resolve(/*turbopackIgnore: true*/ process.cwd(), "..", ".env"),
+    resolve(/*turbopackIgnore: true*/ process.cwd(), ".env.local"),
+    resolve(/*turbopackIgnore: true*/ process.cwd(), ".env"),
   ];
   for (const p of candidates) {
-    if (existsSync(p)) loadDotenv({ path: p, override: false });
+    if (existsSync(/*turbopackIgnore: true*/ p)) {
+      loadDotenv({ path: /*turbopackIgnore: true*/ p, override: false, quiet: true });
+    }
   }
 }
 

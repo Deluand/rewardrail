@@ -342,7 +342,7 @@ function ActionArea({
               rows={4}
               spellCheck={false}
               placeholder='[{"index":0,"claimant":"addr_test1…","amountAda":5}]'
-              className="mt-2 w-full resize-y rounded-sm bg-sunken p-3 font-mono text-[0.8125rem] text-ink outline-none focus:ring-2 focus:ring-action"
+              className="mt-2 w-full resize-y rounded-sm bg-sunken p-3 font-mono text-[0.8125rem] text-ink outline-hidden focus:ring-2 focus:ring-action"
             />
             {error && (
               <p role="alert" className="mt-2 text-label font-normal text-critical">
