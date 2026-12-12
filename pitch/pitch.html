@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>RewardRail — Pitch</title>
+<style>
+  @page { size: 1280px 720px; margin: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: #0d1117; }
+  body {
+    font-family: "Segoe UI", Inter, system-ui, -apple-system, sans-serif;
+    color: #e6edf3;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .slide {
+    width: 1280px; height: 720px; padding: 64px 80px;
+    position: relative; overflow: hidden;
+    page-break-after: always; break-after: page;
+    background: #0d1117;
+    display: flex; flex-direction: column;
+  }
+  .slide:last-child { page-break-after: auto; break-after: auto; }
+  .kicker { font-size: 15px; letter-spacing: .14em; text-transform: uppercase; color: #6ea8ff; font-weight: 600; }
+  h1 { font-size: 64px; line-height: 1.05; font-weight: 700; letter-spacing: -.02em; }
+  h2 { font-size: 42px; line-height: 1.12; font-weight: 700; letter-spacing: -.015em; margin-top: 14px; max-width: 1050px; }
+  p.lead { font-size: 22px; line-height: 1.5; color: #9da7b3; margin-top: 18px; max-width: 980px; }
+  .grid { display: grid; gap: 20px; margin-top: 36px; }
+  .g2 { grid-template-columns: 1fr 1fr; }
+  .g3 { grid-template-columns: 1fr 1fr 1fr; }
+  .card { background: #161b22; border-radius: 16px; padding: 24px 26px; }
+  .card h3 { font-size: 21px; font-weight: 650; margin-bottom: 10px; }
+  .card p, .card li { font-size: 17px; line-height: 1.5; color: #9da7b3; }
+  .card ul { list-style: none; }
+  .card li { padding-left: 18px; position: relative; margin-top: 6px; }
+  .card li::before { content: ""; position: absolute; left: 0; top: 10px; width: 7px; height: 7px; border-radius: 50%; background: #2f6bff; }
+  .num { font-size: 44px; font-weight: 700; color: #e6edf3; letter-spacing: -.02em; }
+  .num small { font-size: 18px; color: #9da7b3; font-weight: 500; margin-left: 6px; }
+  .muted { color: #9da7b3; }
+  .accent { color: #6ea8ff; }
+  .foot { position: absolute; left: 80px; right: 80px; bottom: 30px; display: flex; justify-content: space-between; font-size: 14px; color: #6e7681; }
+  table { width: 100%; border-collapse: collapse; margin-top: 30px; font-size: 19px; }
+  th { text-align: left; color: #9da7b3; font-weight: 600; padding: 12px 14px; border-bottom: 1px solid #30363d; }
+  td { padding: 14px; border-bottom: 1px solid #21262d; }
+  td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
+  .flow { display: flex; align-items: stretch; gap: 14px; margin-top: 40px; }
+  .step { flex: 1; background: #161b22; border-radius: 16px; padding: 22px; }
+  .step .n { width: 34px; height: 34px; border-radius: 50%; background: #2f6bff; color: white; display: flex; align-items: center; justify-content: center; font-weight: 700; margin-bottom: 14px; }
+  .step h3 { font-size: 20px; margin-bottom: 8px; }
+  .step p { font-size: 16px; line-height: 1.5; color: #9da7b3; }
+  .arrow { align-self: center; color: #30363d; font-size: 30px; }
+  .logo { display: flex; align-items: center; gap: 14px; }
+  .mark { width: 54px; height: 54px; border-radius: 14px; background: #2f6bff; display: flex; align-items: center; justify-content: center; }
+  .pill { display: inline-block; background: #1f2a44; color: #9cc0ff; border-radius: 999px; padding: 6px 14px; font-size: 15px; margin: 6px 8px 0 0; }
+  code { font-family: "Cascadia Code", Consolas, monospace; font-size: .92em; color: #c9d1d9; }
+</style>
+</head>
+<body>
+
+<!-- 1. Title -->
+<section class="slide" style="justify-content:center">
+  <div class="logo">
+    <div class="mark">
+      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v6M12 9l-6 6M12 9l6 6M6 15v4M18 15v4"/></svg>
+    </div>
+    <span style="font-size:26px;font-weight:700">RewardRail</span>
+  </div>
+  <h1 style="margin-top:36px;max-width:1000px">Verifiable reward distribution for Cardano.</h1>
+  <p class="lead">One on-chain campaign replaces hundreds of airdrop transactions. Recipients claim their own reward with a Merkle proof, once, enforced by the contract.</p>
+  <div style="margin-top:34px">
+    <span class="pill">Live on Preprod · rewardrail-iota.vercel.app</span>
+    <span class="pill">Aiken · Plutus V3</span>
+    <span class="pill">ContractsLibrary vesting + settings</span>
+  </div>
+  <div class="foot"><span>Cardano Developer Experience Hackathon · December 2026</span><span>Agustín (@Deluand) · Lautaro (@CodeSquar)</span></div>
+</section>
+
+<!-- 2. Problem -->
+<section class="slide">
+  <div class="kicker">The problem</div>
+  <h2>DeFi protocols reward their users constantly, and doing it on-chain is still painful.</h2>
+  <div class="grid g3">
+    <div class="card"><h3>Push airdrops don&apos;t scale</h3><p>Paying 2,000 liquidity providers means hundreds of batched transactions, each built, signed and monitored by the team.</p></div>
+    <div class="card"><h3>Custodial tools need trust</h3><p>Off-chain distribution services hold the funds and decide who gets paid. Users cannot verify their share before it arrives.</p></div>
+    <div class="card"><h3>No guarantees for anyone</h3><p>Nothing stops a double payment, a wrong amount, or a team pulling the budget back before users had time to claim.</p></div>
+  </div>
+  <p class="lead" style="margin-top:34px">On EVM chains, Merkle "pull" distributors (e.g. Merkl) became the standard answer. Cardano has no open, contract-enforced equivalent.</p>
+  <div class="foot"><span>RewardRail</span><span>2</span></div>
+</section>
+
+<!-- 3. Solution -->
+<section class="slide">
+  <div class="kicker">The solution</div>
+  <h2>Commit the whole distribution as one 32-byte root. Let users pull.</h2>
+  <div class="flow">
+    <div class="step"><div class="n">1</div><h3>Build</h3><p>Paste a list, or snapshot every holder of a token (LP, governance, NFT). Script addresses are skipped; split by balance or equally, summing exactly to the pool.</p></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="n">2</div><h3>Commit</h3><p>One campaign UTxO, identified by a one-shot thread NFT, stores a <code>blake2b_256</code> Merkle root. Same size for 2 or 2,048 recipients.</p></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="n">3</div><h3>Claim</h3><p>Each recipient signs one transaction with their proof. The validator checks proof, signature and a claim bitmap: paid once, instantly or into linear vesting.</p></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="n">4</div><h3>Close</h3><p>Only after the deadline can the creator reclaim what is left. No early rug-pull, and governance can never block it.</p></div>
+  </div>
+  <div class="foot"><span>RewardRail</span><span>3</span></div>
+</section>
+
+<!-- 4. Why Cardano -->
+<section class="slide">
+  <div class="kicker">Why it fits Cardano</div>
+  <h2>The eUTxO model turns every claim into an isolated, predictable transaction.</h2>
+  <div class="grid g2">
+    <div class="card"><h3>Deterministic claims</h3><p>A claim&apos;s result and exact fee are known before signing: it depends only on the transaction, not on network state. Wallets evaluate it first, so users don&apos;t pay for failed claims.</p></div>
+    <div class="card"><h3>Constant on-chain state</h3><p>A 32-byte root plus a 256-byte bitmap (Plutus V3 bitwise builtins) tracks up to 2,048 claims in one UTxO.</p></div>
+    <div class="card"><h3>Native staking, liquid</h3><p>ADA waiting to be claimed stays delegated. Campaign UTxOs carry the protocol&apos;s staking key, so idle budgets earn yield without being locked.</p></div>
+    <div class="card"><h3>Composable building blocks</h3><p>Vesting and governance come from IOG&apos;s ContractsLibrary instead of custom code: less new code to audit.</p></div>
+  </div>
+  <div class="foot"><span>RewardRail</span><span>4</span></div>
+</section>
+
+<!-- 5. Security -->
+<section class="slide">
+  <div class="kicker">Security</div>
+  <h2>Invariants enforced on-chain, tested in CI on a live devnet.</h2>
+  <div class="grid g2">
+    <div class="card">
+      <h3>What the validators guarantee</h3>
+      <ul>
+        <li>No double claims: a bitmap bit flips once per recipient.</li>
+        <li>No forged rewards: Merkle proof plus the claimant&apos;s signature.</li>
+        <li>No double satisfaction: one campaign per transaction; fee outputs tagged with their campaign id.</li>
+        <li>Fees cannot be skipped, not even via later top-ups.</li>
+        <li>Governance cannot trap funds: closing ignores the pause.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>How we know</h3>
+      <div style="display:flex;gap:36px;margin:8px 0 16px">
+        <div><div class="num">45</div><p>Aiken tests, valid and attack cases</p></div>
+        <div><div class="num">E2E</div><p>Yaci devnet run on every push</p></div>
+      </div>
+      <p>The end-to-end test deploys settings, charges the fee, claims, blocks a double claim, tops up, pauses through governance, and closes after the deadline.</p>
+    </div>
+  </div>
+  <div class="foot"><span>RewardRail</span><span>5</span></div>
+</section>
+
+<!-- 6. Business model -->
+<section class="slide">
+  <div class="kicker">Business model</div>
+  <h2>A protocol fee on funding, enforced by the contract — never on claims.</h2>
+  <div class="grid g2">
+    <div class="card">
+      <h3>Pricing (ADA campaigns, marginal brackets)</h3>
+      <table style="margin-top:6px;font-size:18px">
+        <tr><td>Up to 10,000 ADA</td><td class="r">3%</td></tr>
+        <tr><td>10,000 – 100,000 ADA</td><td class="r">2.25%</td></tr>
+        <tr><td>100,000 – 1,000,000 ADA</td><td class="r">1.75%</td></tr>
+        <tr><td>Above 1,000,000 ADA</td><td class="r">1.5%</td></tr>
+      </table>
+      <p style="margin-top:12px">Token campaigns: 3% in the token. Minimum 5 ADA per funding (covers illiquid tokens and stops spam). Same rates Merkl publishes on EVM.</p>
+    </div>
+    <div class="card">
+      <h3>Why it is credible</h3>
+      <ul>
+        <li>Rates live in ContractsLibrary settings: changeable by governance with a timelock, no redeploy.</li>
+        <li>The validator checks the treasury received the fee; it cannot be bypassed.</li>
+        <li>Each fee carries its campaign id on-chain: revenue anyone can audit.</li>
+        <li>Secondary income: staking rewards on ADA waiting in campaigns.</li>
+        <li>Operating costs are an indexer API and hosting. Users pay their own transaction fees.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>RewardRail</span><span>6</span></div>
+</section>
+
+<!-- 7. Profitability -->
+<section class="slide">
+  <div class="kicker">Possible profitability</div>
+  <h2>Scenarios, not forecasts: revenue scales with incentive volume.</h2>
+  <table>
+    <tr><th>Annual campaign volume</th><th class="r">Conservative · $1M</th><th class="r">Base · $5M</th><th class="r">Optimistic · $20M</th></tr>
+    <tr><td>Effective fee (campaigns of ~20k ADA)</td><td class="r">2.6%</td><td class="r">2.6%</td><td class="r">2.4%</td></tr>
+    <tr><td>Fee revenue</td><td class="r">$26k</td><td class="r">$130k</td><td class="r">$480k</td></tr>
+    <tr><td>Staking on idle ADA (avg. 10% of volume waiting, ~2.5%/yr)</td><td class="r">$2.5k</td><td class="r">$12.5k</td><td class="r">$50k</td></tr>
+    <tr><td>Operating cost (indexer API, hosting)</td><td class="r">−$6k</td><td class="r">−$10k</td><td class="r">−$25k</td></tr>
+    <tr><td><b>Net</b></td><td class="r"><b>≈ $22k</b></td><td class="r"><b>≈ $132k</b></td><td class="r"><b>≈ $505k</b></td></tr>
+  </table>
+  <p class="lead" style="font-size:17px;margin-top:22px">Assumptions are ours, stated for transparency: volume = rewards distributed through RewardRail per year; effective rate from the bracket schedule; staking yield ≈ Cardano&apos;s ~2.5% annual rate. Customers: DEXs (LP rewards), lending markets, launches and stablecoin incentive programs.</p>
+  <div class="foot"><span>RewardRail</span><span>7</span></div>
+</section>
+
+<!-- 8. Status & roadmap -->
+<section class="slide">
+  <div class="kicker">Status and roadmap</div>
+  <h2>Working end to end on Preprod today.</h2>
+  <div class="grid g2">
+    <div class="card">
+      <h3>Shipped in the hackathon</h3>
+      <ul>
+        <li>Campaign validator: claims, top-ups, close, vesting, fees, pause.</li>
+        <li>MeshJS SDK: Merkle engine, token-holder snapshots, all transactions.</li>
+        <li>dApp with CIP-30 wallets, governance view and live fee quotes.</li>
+        <li>CI: build, 45 contract tests, unit tests, devnet round-trip.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Next</h3>
+      <ul>
+        <li>Parallel claim lanes: N campaign UTxOs per distribution for N claims per block.</li>
+        <li>Recurring epochs: automated snapshots and root updates per epoch.</li>
+        <li>Public indexer API and proof hosting for integrators.</li>
+        <li>External audit, then mainnet with a multisig treasury.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>RewardRail</span><span>8</span></div>
+</section>
+
+<!-- 9. Close -->
+<section class="slide" style="justify-content:center">
+  <div class="kicker">RewardRail</div>
+  <h1 style="margin-top:18px;max-width:1050px">Rewards anyone can verify, claimed by the people who earned them.</h1>
+  <p class="lead">Try it: <span class="accent">rewardrail-iota.vercel.app</span> (Preprod) · Code: <span class="accent">github.com/Deluand/rewardrail</span></p>
+  <div class="foot"><span>Agustín (@Deluand) · Lautaro (@CodeSquar)</span><span>Thank you</span></div>
+</section>
+
+</body>
+</html>
