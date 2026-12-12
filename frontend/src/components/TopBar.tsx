@@ -2,14 +2,15 @@
 
 import type { RewardRail } from "@/hooks/useRewardRail";
 import { formatAdaNumber, shortAddress } from "@/lib/format";
-import { ArrowUpRight, ChevronDown, Copy, Layers, Logout, LogoMark, PlusCircle, Wallet } from "./ui/icons";
+import { ArrowUpRight, ChevronDown, Copy, Layers, Logout, LogoMark, PlusCircle, Shield, Wallet } from "./ui/icons";
 import { Button, cx, explorer, Sheet, Skeleton, useCopy, usePopover } from "./ui/primitives";
 
-export type View = "campaigns" | "create";
+export type View = "campaigns" | "create" | "protocol";
 
 export const NAV: { value: View; label: string }[] = [
   { value: "campaigns", label: "Campaigns" },
   { value: "create", label: "Create" },
+  { value: "protocol", label: "Protocol" },
 ];
 
 export function TopBar({
@@ -236,7 +237,7 @@ export function BottomNav({ view, onView }: { view: View; onView: (v: View) => v
       aria-label="Main"
       className="fixed inset-x-0 bottom-0 z-30 border-t border-hairline bg-canvas/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
     >
-      <div className="mx-auto grid h-16 max-w-md grid-cols-2">
+      <div className="mx-auto grid h-16 max-w-md grid-cols-3">
         {NAV.map((n) => (
           <button
             key={n.value}
@@ -254,7 +255,7 @@ export function BottomNav({ view, onView }: { view: View; onView: (v: View) => v
                 view === n.value && "bg-hover",
               )}
             >
-              {n.value === "campaigns" ? <LayersIcon /> : <PlusIcon />}
+              {n.value === "campaigns" ? <LayersIcon /> : n.value === "create" ? <PlusIcon /> : <ShieldIcon />}
             </span>
             {n.label}
           </button>
@@ -266,3 +267,4 @@ export function BottomNav({ view, onView }: { view: View; onView: (v: View) => v
 
 const LayersIcon = () => <Layers className="h-5 w-5" />;
 const PlusIcon = () => <PlusCircle className="h-5 w-5" />;
+const ShieldIcon = () => <Shield className="h-5 w-5" />;

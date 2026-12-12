@@ -5,12 +5,17 @@ import { BlockfrostProvider, BrowserWallet } from "@meshsdk/core";
 import {
   addressToPaymentVkh,
   buildMerkleTree,
+  fundingFee,
   hasBundledBlueprint,
+  PREPROD_DEPLOYMENT,
   RewardRailContract,
   snapshotHolders,
   type CampaignOnChain,
+  type FundingFee,
   type RewardEntry,
+  type RewardRailDeployment,
   type RewardRailScripts,
+  type SettingsState,
 } from "rewardrail-off-chain";
 import { ChainBackedWallet, WalletUnavailableError, waitForConfirmation } from "@/lib/lace-wallet";
 
@@ -44,7 +49,12 @@ export type StoredManifest = {
   entries: { index: number; claimant: string; amount: string }[];
 };
 
-export type TxAction = "create" | "claim" | "close";
+export type TxAction = "create" | "claim" | "close" | "governance";
+
+/** Deployment published in the off-chain package (`PREPROD_DEPLOYMENT`). */
+const DEPLOYMENT: RewardRailDeployment | undefined = PREPROD_DEPLOYMENT ?? undefined;
+/** Where a fresh settings deployment is kept until it is published in the package. */
+const NEW_DEPLOYMENT_KEY = "rewardrail_new_deployment_v1";
 
 export type TxState =
   | { stage: "idle" }
@@ -102,6 +112,7 @@ export function friendlyError(e: unknown): string {
   if (/min-ADA|minimum.*(ada|lovelace)|invalid quantity 0 of lovelace|BabbageOutputTooSmallUTxO/i.test(raw))
     return "This campaign has no min-ADA reserve left to keep its contract output alive, so this claim cannot be paid. The creator can close it after the deadline.";
   if (/Merkle/i.test(raw)) return "Your Merkle proof does not match this campaign. Reload the distribution and try again.";
+  if (/paused/i.test(raw)) return "RewardRail is paused by its governance. Claims and new campaigns resume when it is unpaused; closing always works.";
   return raw.length > 220 ? `${raw.slice(0, 220)}…` : raw;
 }
 
@@ -138,6 +149,9 @@ export function useRewardRail() {
   const [loadingCampaigns, setLoadingCampaigns] = useState(false);
   const [campaignsError, setCampaignsError] = useState<string | null>(null);
   const [manifests, setManifests] = useState<Record<string, StoredManifest>>({});
+  /** Live ContractsLibrary settings (fees, treasury, pause), `null` without settings. */
+  const [settings, setSettings] = useState<SettingsState | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   const [tx, setTx] = useState<TxState>({ stage: "idle" });
   const busy = tx.stage === "building" || tx.stage === "signing" || tx.stage === "submitting" || tx.stage === "confirming";
@@ -145,7 +159,12 @@ export function useRewardRail() {
   const readOnly = useMemo(
     () =>
       hasBundledBlueprint()
-        ? new RewardRailContract({ provider, network: "preprod", wallet: undefined as never })
+        ? new RewardRailContract({
+            provider,
+            network: "preprod",
+            wallet: undefined as never,
+            deployment: DEPLOYMENT,
+          })
         : null,
     [provider],
   );
@@ -171,8 +190,19 @@ export function useRewardRail() {
     }
   }, []);
 
+  const refreshSettings = useCallback(async () => {
+    if (!readOnly) return;
+    try {
+      setSettings(await readOnly.getSettings());
+      setSettingsError(null);
+    } catch (e) {
+      setSettingsError(e instanceof Error ? e.message : "Could not read the protocol settings.");
+    }
+  }, [readOnly]);
+
   const refreshCampaigns = useCallback(async () => {
     if (!readOnly) return;
+    void refreshSettings();
     setLoadingCampaigns(true);
     setCampaignsError(null);
     try {
@@ -275,7 +305,11 @@ export function useRewardRail() {
   }, []);
 
   const contractFor = (w: ConnectedWallet) =>
-    new RewardRailContract({ provider, network: "preprod", wallet: w.api });
+    new RewardRailContract({ provider, network: "preprod", wallet: w.api, deployment: DEPLOYMENT });
+
+  /** Protocol fee on a new ADA campaign of `rewardLovelace` (plus the reserve it locks). */
+  const quoteCreateFee = (rewardLovelace: bigint): FundingFee | null =>
+    settings === null ? { lovelace: 0n, token: 0n } : fundingFee(settings.datum.current, true, rewardLovelace + (reserveLovelace ?? 0n));
 
   /** build → sign → submit → wait for a block → refresh. One code path for every action. */
   const runTx = async (
@@ -306,7 +340,7 @@ export function useRewardRail() {
   };
 
   const createCampaign = (p: CreateParams) =>
-    runTx("create", p.fundLovelace + (reserveLovelace ?? 0n), async (contract) => {
+    runTx("create", p.fundLovelace + (reserveLovelace ?? 0n) + (quoteCreateFee(p.fundLovelace)?.lovelace ?? 0n), async (contract) => {
       const { builtTx, campaignId } = await contract.createCampaign({
         merkleRoot: p.merkleRoot,
         rewardAmount: p.fundLovelace,
@@ -354,6 +388,44 @@ export function useRewardRail() {
       builtTx: await contract.closeCampaign(campaign.utxo),
     }));
 
+  // ---------------------------- Governance ----------------------------
+
+  const isAdmin = !!wallet && !!DEPLOYMENT?.settings && DEPLOYMENT.settings.adminKeyHash === wallet.vkh;
+
+  /** Propose pausing or resuming the protocol (ContractsLibrary settings, step 1). */
+  const proposePause = (paused: boolean) =>
+    runTx("governance", undefined, async (contract) => {
+      if (!settings) throw new Error("This deployment has no protocol settings.");
+      const { builtTx } = await contract.proposeSettings({ ...settings.datum.current, paused });
+      return { builtTx };
+    }).then(async (ok) => {
+      await refreshSettings();
+      return ok;
+    });
+
+  /** Apply the proposed change once its timelock has passed (step 2). */
+  const applySettings = () =>
+    runTx("governance", undefined, async (contract) => ({ builtTx: await contract.applySettings() })).then(
+      async (ok) => {
+        await refreshSettings();
+        return ok;
+      },
+    );
+
+  /** One-time setup: deploy this protocol's settings with the connected wallet as admin and treasury. */
+  const deploySettings = () =>
+    runTx("governance", undefined, async (contract) => {
+      const { builtTx, deployment } = await contract.deploySettings({ applyDelayMs: 0n });
+      return {
+        builtTx,
+        afterSubmit: () => {
+          const json = JSON.stringify(deployment, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2);
+          localStorage.setItem(NEW_DEPLOYMENT_KEY, json);
+          console.info("RewardRail deployment (publish it as PREPROD_DEPLOYMENT):", json);
+        },
+      };
+    });
+
   /** Verify a pasted distribution against the on-chain root and keep it locally. Returns an error or null. */
   const importManifest = (campaignId: string, expectedRoot: string, raw: string): string | null => {
     try {
@@ -392,6 +464,15 @@ export function useRewardRail() {
     disconnect,
     scripts,
     reserveLovelace,
+    settings,
+    settingsError,
+    refreshSettings,
+    quoteCreateFee,
+    deployment: DEPLOYMENT ?? null,
+    isAdmin,
+    proposePause,
+    applySettings,
+    deploySettings,
     campaigns,
     loadingCampaigns,
     campaignsError,

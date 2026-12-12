@@ -157,3 +157,10 @@ export function Spinner({ className = "", ...props }: IconProps) {
     </svg>
   );
 }
+
+export const Shield = (p: IconProps) => (
+  <Icon {...p}>
+    <path d="M12 3.5 19 6v5.5c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6Z" />
+    <path d="m9 12 2 2 4-4" />
+  </Icon>
+);

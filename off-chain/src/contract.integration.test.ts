@@ -83,12 +83,25 @@ async function createFundedWallet(provider: YaciProvider) {
   });
   await wallet.init();
   const address = await wallet.getChangeAddress();
-  await provider.addressTopup(address, "10"); // collateral
-  await provider.addressTopup(address, "10000"); // funds
-  await poll(
-    () => provider.fetchAddressUTxOs(address),
-    (utxos) => utxos.length >= 2,
-  );
+  // The devnet faucet spends its own UTxOs, so back-to-back top-ups can
+  // collide; wait for each to land and retry a refused one.
+  const topup = async (ada: string, expected: number) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await provider.addressTopup(address, ada);
+        break;
+      } catch (e) {
+        if (attempt >= 10) throw e;
+        await wait(1500);
+      }
+    }
+    await poll(
+      () => provider.fetchAddressUTxOs(address),
+      (utxos) => utxos.length >= expected,
+    );
+  };
+  await topup("10", 1); // collateral
+  await topup("10000", 2); // funds
   return { wallet, address, words };
 }
 
