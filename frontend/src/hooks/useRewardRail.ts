@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { BlockfrostProvider, BrowserWallet } from "@meshsdk/core";
+import { BlockfrostProvider, BrowserWallet, serializeRewardAddress } from "@meshsdk/core";
 import {
   addressToPaymentVkh,
   buildMerkleTree,
@@ -30,6 +30,16 @@ export type ProviderStatus = {
   height?: number | null;
   epoch?: number | null;
   error?: string;
+};
+
+export type StakingStatus = {
+  stakeAddress: string;
+  registered: boolean;
+  poolId: string | null;
+  /** Lovelace delegated through this key (campaigns plus the key's own wallet). */
+  controlled: bigint;
+  /** Staking rewards earned so far, in lovelace. */
+  rewards: bigint;
 };
 
 export type InstalledWallet = { id: string; name: string; icon: string };
@@ -152,6 +162,8 @@ export function useRewardRail() {
   /** Live ContractsLibrary settings (fees, treasury, pause), `null` without settings. */
   const [settings, setSettings] = useState<SettingsState | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
+  /** Delegation of the campaigns' staking key, read from the chain. */
+  const [staking, setStaking] = useState<StakingStatus | null>(null);
 
   const [tx, setTx] = useState<TxState>({ stage: "idle" });
   const busy = tx.stage === "building" || tx.stage === "signing" || tx.stage === "submitting" || tx.stage === "confirming";
@@ -192,6 +204,24 @@ export function useRewardRail() {
 
   const refreshSettings = useCallback(async () => {
     if (!readOnly) return;
+    const stakeKey = DEPLOYMENT?.stakeKeyHash;
+    if (stakeKey) {
+      const stakeAddress = serializeRewardAddress(stakeKey, false, 0);
+      fetch(`/api/blockfrost/accounts/${stakeAddress}`)
+        .then(async (r) => {
+          if (r.status === 404) return setStaking({ stakeAddress, registered: false, poolId: null, controlled: 0n, rewards: 0n });
+          if (!r.ok) return;
+          const a = (await r.json()) as { registered?: boolean; active?: boolean; pool_id: string | null; controlled_amount: string; rewards_sum: string };
+          setStaking({
+            stakeAddress,
+            registered: a.registered ?? a.active ?? false,
+            poolId: a.pool_id,
+            controlled: BigInt(a.controlled_amount ?? "0"),
+            rewards: BigInt(a.rewards_sum ?? "0"),
+          });
+        })
+        .catch(() => undefined);
+    }
     try {
       setSettings(await readOnly.getSettings());
       setSettingsError(null);
@@ -466,6 +496,7 @@ export function useRewardRail() {
     reserveLovelace,
     settings,
     settingsError,
+    staking,
     refreshSettings,
     quoteCreateFee,
     deployment: DEPLOYMENT ?? null,

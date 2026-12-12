@@ -235,6 +235,8 @@ export const explorer = {
   tx: (hash: string) => `${CARDANOSCAN}/transaction/${hash}`,
   address: (addr: string) => `${CARDANOSCAN}/address/${addr}`,
   policy: (id: string) => `${CARDANOSCAN}/tokenPolicy/${id}`,
+  stake: (addr: string) => `${CARDANOSCAN}/stakekey/${addr}`,
+  pool: (id: string) => `${CARDANOSCAN}/pool/${id}`,
 };
 
 /* ------------------------------------------------------------------- Sheet */

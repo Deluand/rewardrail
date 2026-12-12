@@ -17,6 +17,7 @@ import {
   NetworkInput,
   pubKeyAddress,
   serializeAddressObj,
+  serializeData,
   output,
   referenceInput,
   resolveScriptHash,
@@ -1007,11 +1008,13 @@ export class RewardRailContract {
       deployment.settings,
     );
     const datum = encodeSettingsDatum({ current: settings, next: null, nextApply: null });
-    const value = { lovelace: 1n, [settingsUnit]: 1n };
-    const lovelace = minCoin(
-      output({ address: settingsAddress, value, datum: { type: "inline", data: datum } }),
-      { coinsPerUtxoSize: await this.coinsPerUtxoSize() },
-    );
+    // Size the min-ADA for the largest state the UTxO reaches (a proposal
+    // pending in `next`), so later proposals never need a top-up.
+    const lovelace = await this.settingsMinLovelace(settingsAddress, settingsUnit, {
+      current: settings,
+      next: settings,
+      nextApply: 2n ** 63n - 1n,
+    });
 
     const builtTx = await this.builder.build(
       [
@@ -1078,6 +1081,18 @@ export class RewardRailContract {
     return this.settingsSpend(state, mConStr1([0]), datum, [validity({ from })]);
   };
 
+  /** Min-ADA of a settings UTxO holding `datum`. */
+  private async settingsMinLovelace(address: string, unit: string, datum: SettingsDatum): Promise<bigint> {
+    return minCoin(
+      output({
+        address,
+        value: { lovelace: 1n, [unit]: 1n },
+        datum: { type: "inline", data: encodeSettingsDatum(datum) },
+      }),
+      { coinsPerUtxoSize: await this.coinsPerUtxoSize() },
+    );
+  }
+
   private async requireSettings(): Promise<SettingsState> {
     const state = await this.getSettings();
     if (state === null) throw new Error("This deployment has no protocol settings.");
@@ -1091,9 +1106,14 @@ export class RewardRailContract {
     datum: ReturnType<typeof encodeSettingsDatum>,
     extra: TxPart[],
   ): Promise<BuiltTx> {
-    const { settingsScript, settingsAddress } = this.getScripts();
+    const { settingsScript, settingsAddress, settingsUnit } = this.getScripts();
     const value: Record<string, bigint> = {};
     for (const a of state.utxo.output.amount) value[a.unit] = BigInt(a.quantity);
+    // The validator accepts a continuation holding at least the input value,
+    // so add lovelace when a bigger datum raises the min-ADA.
+    const decoded = decodeSettingsDatum(serializeData(datum));
+    const needed = await this.settingsMinLovelace(settingsAddress, settingsUnit, decoded);
+    if ((value.lovelace ?? 0n) < needed) value.lovelace = needed;
     return this.builder.build(
       [
         output({

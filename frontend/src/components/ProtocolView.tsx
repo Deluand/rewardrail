@@ -149,13 +149,29 @@ export function ProtocolView({ rr, onConnect }: { rr: RewardRail; onConnect: () 
                   <Hash value={current!.feeCollector} head={8} tail={6} />
                 </dd>
               </div>
-              {rr.scripts?.stakeKeyHash && (
-                <div className="flex items-center justify-between gap-3">
-                  <dt className="font-normal text-ink-3">Campaign staking key</dt>
-                  <dd>
-                    <Hash value={rr.scripts.stakeKeyHash} head={8} tail={6} />
-                  </dd>
-                </div>
+              {rr.staking && (
+                <>
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="font-normal text-ink-3">Campaign staking address</dt>
+                    <dd>
+                      <Hash value={rr.staking.stakeAddress} href={explorer.stake(rr.staking.stakeAddress)} head={12} tail={6} />
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="font-normal text-ink-3">Delegation</dt>
+                    <dd className="tabular text-ink-2">
+                      {rr.staking.poolId ? (
+                        <Hash value={rr.staking.poolId} href={explorer.pool(rr.staking.poolId)} head={10} tail={6} />
+                      ) : (
+                        <span className="text-caution">{rr.staking.registered ? "Registered, no pool yet" : "Not delegated yet"}</span>
+                      )}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="font-normal text-ink-3">Staking rewards earned</dt>
+                    <dd className="tabular text-ink-2">{formatAda(rr.staking.rewards)}</dd>
+                  </div>
+                </>
               )}
             </dl>
             <ul className="mt-3 space-y-1.5 text-label font-normal text-ink-3">

@@ -44,8 +44,15 @@ Internal nodes are hashed directionally according to the proof step:
 ### 4.1 `campaign` (Multivalidator: `mint` + `spend`)
 
 **Parameters:**
-- `settings_policy: PolicyId` — If `#""`, protocol settings reference check is disabled. Otherwise, `Claim` requires a reference input holding the `protocol_settings` NFT and enforces `!settings.paused`.
+- `settings_policy: PolicyId` — If `#""`, the protocol fee and pause checks are disabled (local tests). Otherwise `MintCampaign`, `Claim` and funded `UpdateRoot` require a reference input holding the `protocol_settings` NFT, read with `contracts_library/settings/utils.get_settings_datum`.
 - `vesting_script_hash: ScriptHash` — Script hash of `reward_vesting` (`contracts_library/vesting/linear`) used to verify vested claim outputs when `vesting_duration_ms > 0`.
+- `stake_key: ByteArray` — Staking key every campaign UTxO must delegate with (`#""` = no stake credential). Unclaimed ADA earns staking rewards for the protocol treasury; delegation never affects who can spend the UTxO.
+
+**Protocol fee (`fee_paid`):** with settings configured, a funding of `amount` reward units requires `!settings.paused` and outputs to `VerificationKey(settings.fee_collector)` whose inline datum is exactly the campaign's `campaign_id`, together holding at least `funding_fee(settings, is_ada, amount)`:
+- ADA campaigns: `max(min_fee_lovelace, tiered_fee(fee_tiers, amount))` lovelace. `tiered_fee` applies each bracket's `bps` only to the part of `amount` between its `from` and the next bracket's `from`, with one floor division by 10,000 at the end.
+- Native-token campaigns: `amount * token_fee_bps / 10_000` of the reward token, plus `min_fee_lovelace` lovelace.
+
+The campaign-id tag makes a fee output count for one campaign only (wallet change never counts, and one output cannot pay for two fundings) and makes treasury revenue auditable per campaign.
 
 **Datum (`CampaignDatum`):**
 - `campaign_id: ByteArray` (32 bytes, equals thread NFT asset name)
@@ -64,10 +71,13 @@ Internal nodes are hashed directionally according to the proof step:
   2. `campaign_id == derive_campaign_id(seed_utxo)`.
   3. Mints exactly `1` of `(own_policy, campaign_id)`.
   4. Produces an output at `Script(own_policy)` carrying the thread NFT and a valid inline `CampaignDatum` (`campaign_id` matches, `length(merkle_root) == 32`, `claimed_bitmap == #""`, `total_claimed == 0`, `deadline > 0`, `vesting_duration_ms >= 0`, `length(creator) == 28`).
+  5. Spends no input locked at `Script(own_policy)`.
+  6. The campaign output's stake credential is `Inline(VerificationKey(stake_key))` (none when `stake_key == #""`).
+  7. `fee_paid` on the reward units locked in the campaign output (for ADA campaigns, all its lovelace).
 - `BurnCampaign { campaign_id: ByteArray }`:
   1. Burns exactly `-1` of `(own_policy, campaign_id)`.
 
-**Spend Redeemer (`CampaignSpendRedeemer`):**
+**Spend Redeemer (`CampaignSpendRedeemer`):** every spend requires that exactly one transaction input is locked at `Script(own_policy)`.
 - `Claim { index, claimant, amount, proof }`:
   1. If `settings_policy != #""`, reads `ProtocolSettings` from `tx.reference_inputs` via `contracts_library/settings/utils.get_settings_datum` and requires `!settings.paused`.
   2. `claimant` must sign the transaction (`extra_signatories`).
@@ -83,8 +93,9 @@ Internal nodes are hashed directionally according to the proof step:
 - `UpdateRoot { new_merkle_root, reset_bitmap }`:
   1. `datum.creator` must sign the transaction.
   2. `length(new_merkle_root) == 32`.
-  3. Continuing output at the same script address carries the thread NFT, reward quantity `>= input_reward_qty`, updated `merkle_root`, optionally reset `claimed_bitmap` (to `#""`), and all immutable fields preserved.
-- `Close`:
+  3. Continuing output at the same script address carries the thread NFT, reward quantity `>= input_reward_qty`, lovelace `>= input_lovelace`, updated `merkle_root`, optionally reset `claimed_bitmap` (to `#""`), and all immutable fields preserved.
+  4. If the reward quantity grows by `top_up > 0`, `fee_paid` on `top_up`.
+- `Close` (never paused, so funds cannot be trapped by governance):
   1. `datum.creator` must sign the transaction.
   2. `tx.validity_range` is entirely after `datum.deadline`.
   3. Thread NFT `(own_policy, datum.campaign_id, -1)` is burned in `tx.mint`.
@@ -95,7 +106,13 @@ Thin Plutus V3 spending validator delegating `Claim` and `Cancel` to `contracts_
 
 ### 4.3 `protocol_settings` (`contracts_library/settings/reference`)
 
-Thin Plutus V3 multivalidator delegating `spend` and `mint` to `contracts_library/settings/reference.{reference_spend, reference_mint}` with `ProtocolSettings` datum validation (`0 <= fee_bps <= 1_000`, `length(fee_collector) == 28`).
+Thin Plutus V3 multivalidator delegating `spend` and `mint` to `contracts_library/settings/reference.{reference_spend, reference_mint}` with `ProtocolSettings` datum validation:
+
+`ProtocolSettings { fee_tiers: List<FeeTier { from, bps }>, token_fee_bps, min_fee_lovelace, fee_collector, paused }`, valid when: 1 to 8 brackets, the first `from == 0`, `from` strictly ascending, every rate in `0..=1_000` bps (at most 10%), `0 <= min_fee_lovelace <= 100 ADA`, `length(fee_collector) == 28`.
+
+Parameters: `seed_utxo` (one-shot settings NFT), `propose_auth` and `apply_auth` (the admin key), `apply_delay` (governance timelock in ms). A change is proposed into `next` with `next_apply >= tx upper bound + apply_delay`, and applied by a second transaction whose lower bound is `>= next_apply`.
+
+Default pricing (Merkl-aligned): 3% up to 10,000 ADA, 2.25% to 100,000, 1.75% to 1,000,000, 1.5% above; 3% for token campaigns; 5 ADA minimum.
 
 ## 5. Security Invariants
 
@@ -105,3 +122,6 @@ Thin Plutus V3 multivalidator delegating `spend` and `mint` to `contracts_librar
 4. **No premature rug-pull:** `Close` is rejected until `validity_range` is strictly after `datum.deadline`, and requires burning the thread NFT.
 5. **Vesting enforcement:** When `vesting_duration_ms > 0`, rewards cannot bypass the linear vesting contract; the output must go to `vesting_script_hash` with a well-formed inline `VestingDatum`.
 6. **Every claim stays payable (off-chain policy):** The ledger requires every output, including the continuing campaign output, to hold a minimum of ADA proportional to its size (`coinsPerUTxOByte`). The validator already accepts extra lovelace in the continuation (`lovelace_of(cont) >= input_lovelace - amount`), so the off-chain `createCampaign` locks a **min-ADA reserve** on top of the rewards. The reserve is sized for the campaign's largest reachable state: a full `claimed_bitmap` for 2048 recipients and maximal integers. The last claim can therefore always leave a valid continuation, and the reserve returns to the creator on `Close`. Native-token campaigns use the same reserve as their lovelace. `claimReward` refuses, with an explicit error, a claim whose continuation would fall below min-ADA (campaigns funded without a reserve).
+7. **One campaign per transaction (no double satisfaction):** payout, vesting and fee checks inspect the transaction's outputs. Spending exactly one campaign per transaction, and none in a creation, means no output can be counted for two campaign actions; fee outputs are additionally tagged with their campaign id.
+8. **Fees cannot be skipped:** with settings configured the fee is checked on creation and on every top-up, and the settings reference input is mandatory, so a campaign cannot be opened small and funded later fee-free.
+9. **Governance cannot trap funds:** pause stops claims and new funding, but `Close` ignores it, so creators always recover their remaining funds after the deadline.
