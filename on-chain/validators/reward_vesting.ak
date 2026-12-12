@@ -47,47 +47,44 @@ test success_reward_vesting_partial_claim() {
   let end = 2_000_000
   let now = 1_500_000
 
-  let datum =
-    VestingDatum {
-      beneficiary: VerificationKey(beneficiary),
-      locker: VerificationKey(locker),
-      vesting: [VestedAsset { policy: assets.ada_policy_id, name: #"", total: 10_000_000 }],
-      start_time: start,
-      end_time: end,
-      recovery_time: 3_000_000,
-    }
-  let own_ref =
-    OutputReference {
-      transaction_id: #"1111111111111111111111111111111111111111111111111111111111111111",
-      output_index: 0,
-    }
+  let datum = VestingDatum {
+    beneficiary: VerificationKey(beneficiary),
+    locker: VerificationKey(locker),
+    vesting: [
+      VestedAsset { policy: assets.ada_policy_id, name: #"", total: 10_000_000 },
+    ],
+    start_time: start,
+    end_time: end,
+    recovery_time: 3_000_000,
+  }
+  let own_ref = OutputReference {
+    transaction_id: #"1111111111111111111111111111111111111111111111111111111111111111",
+    output_index: 0,
+  }
   let script_addr = address.from_script(vesting_hash)
-  let in_utxo =
-    Input {
-      output_reference: own_ref,
-      output: Output {
-        address: script_addr,
-        value: from_lovelace(10_000_000),
-        datum: InlineDatum(datum),
-        reference_script: None,
-      },
-    }
-  // At 50% elapsed, 5 ADA must remain locked in continuation.
-  let cont_out =
-    Output {
+  let in_utxo = Input {
+    output_reference: own_ref,
+    output: Output {
       address: script_addr,
-      value: from_lovelace(5_000_000),
+      value: from_lovelace(10_000_000),
       datum: InlineDatum(datum),
       reference_script: None,
-    }
-  let tx =
-    Transaction {
-      ..placeholder,
-      inputs: [in_utxo],
-      outputs: [cont_out],
-      validity_range: interval.after(now),
-      extra_signatories: [beneficiary],
-    }
+    },
+  }
+  // At 50% elapsed, 5 ADA must remain locked in continuation.
+  let cont_out = Output {
+    address: script_addr,
+    value: from_lovelace(5_000_000),
+    datum: InlineDatum(datum),
+    reference_script: None,
+  }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [in_utxo],
+    outputs: [cont_out],
+    validity_range: interval.after(now),
+    extra_signatories: [beneficiary],
+  }
 
   reward_vesting.spend(Some(datum), Claim, own_ref, tx)
 }

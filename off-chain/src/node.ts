@@ -9,7 +9,7 @@ import {
   YaciProvider,
 } from "@meshsdk/core";
 
-import { RewardRailContract } from "./contract.js";
+import { RewardRailContract, type RewardRailDeployment } from "./contract.js";
 
 // Node-only helpers: reading configuration from the environment and wiring up a
 // provider + wallet. Importing this in a browser bundle would pull in `node:fs`
@@ -178,13 +178,13 @@ export async function resolveNetwork(
 /** Wire up provider, mnemonic wallet, and `RewardRailContract` from env. */
 export async function createRewardRailContractFromEnv(options: {
   env: RewardRailEnv;
-  settingsPolicyId?: string;
+  deployment?: RewardRailDeployment;
 }): Promise<{
   contract: RewardRailContract;
   wallet: MeshWallet;
   provider: ChainProvider;
 }> {
-  const { env, settingsPolicyId } = options;
+  const { env, deployment } = options;
   const provider = createProvider(env.provider);
   const wallet = new MeshWallet({
     networkId: env.networkId,
@@ -198,7 +198,7 @@ export async function createRewardRailContractFromEnv(options: {
     provider,
     network: await resolveNetwork(env, provider),
     wallet,
-    settingsPolicyId,
+    deployment,
   });
 
   return { contract, wallet, provider };

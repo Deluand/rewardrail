@@ -15,6 +15,8 @@ import {
   mint,
   minCoin,
   NetworkInput,
+  pubKeyAddress,
+  serializeAddressObj,
   output,
   referenceInput,
   resolveScriptHash,
@@ -27,6 +29,16 @@ import {
 } from "@meshsdk/core";
 
 import { bundledBlueprint } from "./blueprint.generated.js";
+import {
+  decodeSettingsDatum,
+  defaultProtocolSettings,
+  encodeSettingsDatum,
+  FundingFee,
+  fundingFee,
+  ProtocolSettings,
+  SettingsDatum,
+  validateProtocolSettings,
+} from "./fees.js";
 import {
   deriveCampaignId,
   hashLeaf,
@@ -92,12 +104,49 @@ export type CampaignDatum = {
 export type RewardRailScripts = {
   campaignScript: string;
   campaignPolicyId: string;
+  /** Campaign script address, delegated to `stakeKeyHash` when set. */
   campaignAddress: string;
   vestingScript: string;
   vestingScriptHash: string;
   vestingAddress: string;
+  /** `""` when the deployment has no settings. */
   settingsPolicyId: string;
+  /** `""` when the deployment has no settings. */
+  settingsScript: string;
+  /** `""` when the deployment has no settings. */
+  settingsAddress: string;
+  /** Unit of the settings NFT (`""` when the deployment has no settings). */
+  settingsUnit: string;
+  /** Staking key campaign UTxOs delegate with (`""` = none). */
+  stakeKeyHash: string;
 };
+
+/** Asset name of the settings NFT (`REWARDRAIL_SETTINGS`), hex. */
+export const SETTINGS_TOKEN_NAME_HEX = Array.from(new TextEncoder().encode("REWARDRAIL_SETTINGS"))
+  .map((b) => b.toString(16).padStart(2, "0"))
+  .join("");
+
+/** Parameters of a `protocol_settings` instance (they fix its policy ID). */
+export type SettingsDeployment = {
+  /** One-shot UTxO consumed when the settings NFT was minted. */
+  seedTxHash: string;
+  seedOutputIndex: number;
+  /** Payment key hash that may propose and apply settings changes. */
+  adminKeyHash: string;
+  /** Minimum ms between proposing and applying a change (governance timelock). */
+  applyDelayMs: bigint;
+};
+
+/** Everything that identifies one RewardRail deployment on a network. */
+export type RewardRailDeployment = {
+  /** `null` disables fees and pause (local tests). */
+  settings: SettingsDeployment | null;
+  /** Staking key campaign UTxOs delegate with (`""` = none). */
+  stakeKeyHash: string;
+};
+
+/** Live settings UTxO and its decoded datum. */
+export type SettingsState = { utxo: UTxO; datum: SettingsDatum };
 
 export type RewardRailProvider = IFetcher & ISubmitter;
 
@@ -105,8 +154,11 @@ export type RewardRailContractInput = {
   provider: RewardRailProvider;
   network: NetworkInput;
   wallet: TxWallet;
-  /** Optional `protocol_settings` policy ID (`""` disables the settings ref-input check). */
-  settingsPolicyId?: string;
+  /**
+   * Which deployment to talk to. Defaults to no settings and no staking key
+   * (no fees, no pause), as on a fresh local devnet.
+   */
+  deployment?: RewardRailDeployment;
   /** Optional explicit validators (defaults to bundled blueprint). */
   validators?: RewardRailValidators;
 };
@@ -145,7 +197,7 @@ export type ClaimRewardParams = {
   proof: ProofStep[];
   /** Optional recipient address (defaults to the connected wallet's change address). */
   claimantAddress?: string;
-  /** Optional `ProtocolSettings` reference UTxO (required if `settingsPolicyId` is non-empty). */
+  /** Optional settings reference UTxO; fetched automatically when omitted. */
   settingsRefUtxo?: UTxO;
   /** Required when `vestingDurationMs > 0n`: POSIX ms timestamp for `start_time` (defaults to `Date.now() - 10_000`). */
   nowMs?: bigint;
@@ -301,12 +353,12 @@ export class RewardRailContract {
   private readonly wallet: TxWallet;
   private readonly builder: TxBuilder;
   private readonly validators: RewardRailValidators;
-  private readonly settingsPolicyId: string;
+  private readonly deployment: RewardRailDeployment;
 
   constructor(input: RewardRailContractInput) {
     this.provider = input.provider;
     this.wallet = input.wallet;
-    this.settingsPolicyId = input.settingsPolicyId ?? "";
+    this.deployment = input.deployment ?? { settings: null, stakeKeyHash: "" };
     this.builder = new TxBuilder({
       network: input.network,
       provider: input.provider,
@@ -330,18 +382,22 @@ export class RewardRailContract {
       version: LANGUAGE_VERSION,
     });
 
+    const settings = this.settingsScripts(this.deployment.settings);
+    const stakeKeyHash = this.deployment.stakeKeyHash;
+
     const campaignScript = applyParamsToScript(this.validators.campaignMint, [
-      this.settingsPolicyId,
+      settings.settingsPolicyId,
       vestingScriptHash,
+      stakeKeyHash,
     ]);
     const campaignPolicyId = resolveScriptHash(
       campaignScript,
       LANGUAGE_VERSION,
     );
-    const campaignAddress = this.builder.scriptAddress({
-      code: campaignScript,
-      version: LANGUAGE_VERSION,
-    });
+    const campaignAddress = this.builder.scriptAddress(
+      { code: campaignScript, version: LANGUAGE_VERSION },
+      stakeKeyHash === "" ? undefined : { type: "KEY", value: stakeKeyHash },
+    );
 
     return {
       campaignScript,
@@ -350,8 +406,107 @@ export class RewardRailContract {
       vestingScript,
       vestingScriptHash,
       vestingAddress,
-      settingsPolicyId: this.settingsPolicyId,
+      ...settings,
+      stakeKeyHash,
     };
+  }
+
+  /** The `protocol_settings` script, policy and address for a deployment. */
+  private settingsScripts(d: SettingsDeployment | null) {
+    if (d === null) {
+      return { settingsScript: "", settingsPolicyId: "", settingsAddress: "", settingsUnit: "" };
+    }
+    const adminCredential = mConStr0([d.adminKeyHash]); // VerificationKey(admin)
+    const settingsScript = applyParamsToScript(this.validators.protocolSettingsMint, [
+      mConStr0([d.seedTxHash, d.seedOutputIndex]),
+      adminCredential,
+      adminCredential,
+      d.applyDelayMs,
+    ]);
+    const settingsPolicyId = resolveScriptHash(settingsScript, LANGUAGE_VERSION);
+    const settingsAddress = this.builder.scriptAddress({
+      code: settingsScript,
+      version: LANGUAGE_VERSION,
+    });
+    return {
+      settingsScript,
+      settingsPolicyId,
+      settingsAddress,
+      settingsUnit: settingsPolicyId + SETTINGS_TOKEN_NAME_HEX,
+    };
+  }
+
+  /** The live settings UTxO, or `null` when the deployment has no settings. */
+  getSettings = async (): Promise<SettingsState | null> => {
+    const { settingsAddress, settingsUnit } = this.getScripts();
+    if (settingsUnit === "") return null;
+    const utxos = await this.provider.fetchAddressUTxOs(settingsAddress, settingsUnit);
+    const utxo = utxos.find(
+      (u) =>
+        u.output.plutusData !== undefined &&
+        u.output.amount.some((a) => a.unit === settingsUnit && a.quantity === "1"),
+    );
+    if (!utxo) {
+      throw new Error(
+        "Protocol settings UTxO not found on chain. Check the deployment configuration.",
+      );
+    }
+    return { utxo, datum: decodeSettingsDatum(utxo.output.plutusData!) };
+  };
+
+  /** Fee the treasury receives when `amount` reward units are added to a campaign. */
+  quoteFee = async (
+    amount: bigint,
+    rewardPolicy = "",
+  ): Promise<{ fee: FundingFee; settings: ProtocolSettings } | null> => {
+    const state = await this.getSettings();
+    if (state === null) return null;
+    return {
+      fee: fundingFee(state.datum.current, rewardPolicy === "", amount),
+      settings: state.datum.current,
+    };
+  };
+
+  /**
+   * Fee parts for a funding: the settings reference input and a treasury
+   * output tagged with the campaign id (the validator only counts tagged
+   * outputs). Throws if the protocol is paused. Empty without settings.
+   */
+  private async feeParts(
+    campaignId: string,
+    rewardPolicy: string,
+    rewardAssetName: string,
+    amount: bigint,
+    settingsRefUtxo?: UTxO,
+  ): Promise<{ parts: TxPart[]; fee: FundingFee }> {
+    const state = settingsRefUtxo
+      ? { utxo: settingsRefUtxo, datum: decodeSettingsDatum(settingsRefUtxo.output.plutusData!) }
+      : await this.getSettings();
+    if (state === null) return { parts: [], fee: { lovelace: 0n, token: 0n } };
+    const settings = state.datum.current;
+    if (settings.paused) {
+      throw new Error("RewardRail is paused by its governance settings. Try again later.");
+    }
+    const parts: TxPart[] = [referenceInput({ utxo: state.utxo })];
+    const fee = fundingFee(settings, rewardPolicy === "", amount);
+    if (fee.lovelace > 0n || fee.token > 0n) {
+      const value: Record<string, bigint> = { lovelace: fee.lovelace };
+      if (fee.token > 0n) value[rewardPolicy + rewardAssetName] = fee.token;
+      const address = this.keyAddress(settings.feeCollector);
+      const datum = { type: "inline" as const, data: campaignId };
+      const minLovelace = minCoin(output({ address, value: { ...value, lovelace: 1n }, datum }), {
+        coinsPerUtxoSize: await this.coinsPerUtxoSize(),
+      });
+      if (value.lovelace! < minLovelace) value.lovelace = minLovelace;
+      parts.push(output({ address, value, datum, label: "protocolFee" }));
+    }
+    return { parts, fee };
+  }
+
+  /** Enterprise address of a payment key hash on the builder's network. */
+  private keyAddress(keyHash: string): string {
+    const networkId = this.getScripts().vestingAddress.startsWith("addr_test") ? 0 : 1;
+    return serializeAddressObj(pubKeyAddress(keyHash), networkId);
   }
 
   private coinsPerUtxoSizeCache?: Promise<number>;
@@ -425,6 +580,8 @@ export class RewardRailContract {
     datum: CampaignDatum;
     /** Min-ADA reserve locked on top of the rewards (returned on `Close`). */
     reserveLovelace: bigint;
+    /** Protocol fee paid to the treasury (zero without settings). */
+    fee: FundingFee;
   }> => {
     const { utxos, changeAddress } = await this.builder.readPayer(this.wallet);
     const seed = utxos[0];
@@ -465,6 +622,17 @@ export class RewardRailContract {
             [threadUnit]: 1n,
           };
 
+    // The fee applies to the reward units locked (for ADA campaigns that
+    // includes the min-ADA reserve), exactly what the validator measures.
+    const lockedReward =
+      rewardPolicy === "" ? lockedValue.lovelace! : params.rewardAmount;
+    const { parts: feeParts, fee } = await this.feeParts(
+      campaignId,
+      rewardPolicy,
+      rewardAssetName,
+      lockedReward,
+    );
+
     const builtTx = await this.builder.build(
       [
         spend.pubKey({ utxo: seed, label: "seed" }),
@@ -481,11 +649,12 @@ export class RewardRailContract {
           datum: { type: "inline", data: encodeCampaignDatum(datum) },
           label: "campaign",
         }),
+        ...feeParts,
       ],
       { payer: this.wallet },
     );
 
-    return { builtTx, campaignId, datum, reserveLovelace };
+    return { builtTx, campaignId, datum, reserveLovelace, fee };
   };
 
   /**
@@ -584,8 +753,12 @@ export class RewardRailContract {
       guard.pubKey({ keyHash: claimantVkh }),
     ];
 
-    if (params.settingsRefUtxo) {
-      parts.push(referenceInput({ utxo: params.settingsRefUtxo }));
+    const settingsRef = params.settingsRefUtxo ?? (await this.getSettings())?.utxo;
+    if (settingsRef) {
+      if (decodeSettingsDatum(settingsRef.output.plutusData!).current.paused) {
+        throw new Error("Claims are paused by RewardRail governance. Try again later.");
+      }
+      parts.push(referenceInput({ utxo: settingsRef }));
     }
 
     if (datum.vestingDurationMs === 0n) {
@@ -679,8 +852,14 @@ export class RewardRailContract {
             [datum.rewardPolicy + datum.rewardAssetName]: currentReward + topUp,
           };
 
+    const { parts: feeParts } =
+      topUp > 0n
+        ? await this.feeParts(datum.campaignId, datum.rewardPolicy, datum.rewardAssetName, topUp)
+        : { parts: [] };
+
     return this.builder.build(
       [
+        ...feeParts,
         spend.plutus({
           utxo: params.campaignUtxo,
           script: { code: campaignScript, version: LANGUAGE_VERSION },
@@ -752,7 +931,7 @@ export class RewardRailContract {
 
   /** Fetch and decode all live campaigns locked at `campaignAddress`. */
   fetchCampaigns = async (): Promise<CampaignOnChain[]> => {
-    const { campaignAddress } = this.getScripts();
+    const { campaignAddress, campaignPolicyId } = this.getScripts();
     const utxos = await this.provider.fetchAddressUTxOs(campaignAddress);
     const campaigns: CampaignOnChain[] = [];
     const reserves = new Map<string, Promise<bigint>>();
@@ -764,6 +943,9 @@ export class RewardRailContract {
       } catch {
         continue; // Ignore non-campaign UTxOs sent to the script address.
       }
+      // Anyone can send a UTxO with a campaign-shaped datum to the script
+      // address. Only one holding its thread NFT is an authentic campaign.
+      if (getUtxoAssetQuantity(utxo, campaignPolicyId, datum.campaignId) !== 1n) continue;
       const key = datum.rewardPolicy + datum.rewardAssetName;
       if (!reserves.has(key)) {
         reserves.set(
@@ -790,4 +972,146 @@ export class RewardRailContract {
     }
     return campaigns;
   };
+
+  // ------------------------------ Governance -------------------------------
+
+  /**
+   * Deploy a `ContractsLibrary` settings instance owned by the connected
+   * wallet: mints the settings NFT and locks `settings` (default: RewardRail
+   * pricing with the wallet as treasury) at the settings script. Returns the
+   * deployment to configure clients with; the wallet's staking key becomes the
+   * campaigns' staking key unless `stakeKeyHash` is given.
+   */
+  deploySettings = async (
+    opts: { settings?: ProtocolSettings; applyDelayMs?: bigint; stakeKeyHash?: string } = {},
+  ): Promise<{ builtTx: BuiltTx; deployment: RewardRailDeployment }> => {
+    const { utxos, changeAddress } = await this.builder.readPayer(this.wallet);
+    const seed = utxos[0];
+    if (seed === undefined) throw new Error("No UTxOs found in wallet");
+    const adminKeyHash = addressToPaymentVkh(changeAddress);
+    const settings = opts.settings ?? defaultProtocolSettings(adminKeyHash);
+    const invalid = validateProtocolSettings(settings);
+    if (invalid) throw new Error(invalid);
+
+    const deployment: RewardRailDeployment = {
+      settings: {
+        seedTxHash: seed.txHash,
+        seedOutputIndex: seed.outputIndex,
+        adminKeyHash,
+        applyDelayMs: opts.applyDelayMs ?? 0n,
+      },
+      stakeKeyHash:
+        opts.stakeKeyHash ?? deserializeAddress(changeAddress).stakeCredentialHash ?? "",
+    };
+    const { settingsScript, settingsAddress, settingsUnit } = this.settingsScripts(
+      deployment.settings,
+    );
+    const datum = encodeSettingsDatum({ current: settings, next: null, nextApply: null });
+    const value = { lovelace: 1n, [settingsUnit]: 1n };
+    const lovelace = minCoin(
+      output({ address: settingsAddress, value, datum: { type: "inline", data: datum } }),
+      { coinsPerUtxoSize: await this.coinsPerUtxoSize() },
+    );
+
+    const builtTx = await this.builder.build(
+      [
+        // The settings output is the transaction's first output (out_ix 0).
+        output({
+          address: settingsAddress,
+          value: { lovelace, [settingsUnit]: 1n },
+          datum: { type: "inline", data: datum },
+          label: "settings",
+        }),
+        spend.pubKey({ utxo: seed, label: "seed" }),
+        mint.plutus({
+          script: { code: settingsScript, version: LANGUAGE_VERSION },
+          redeemer: { data: mConStr0([0]) }, // Mint { out_ix: 0 }
+          assets: { [SETTINGS_TOKEN_NAME_HEX]: 1n },
+        }),
+        guard.pubKey({ keyHash: adminKeyHash }),
+      ],
+      { payer: this.wallet },
+    );
+    return { builtTx, deployment };
+  };
+
+  /**
+   * Propose new settings (step 1 of 2). They become appliable after the
+   * deployment's `applyDelayMs` timelock, counted from the end of this
+   * transaction's validity window (`validForMs`, default 90 s).
+   */
+  proposeSettings = async (
+    next: ProtocolSettings,
+    opts: { nowMs?: number; validForMs?: number } = {},
+  ): Promise<{ builtTx: BuiltTx; appliableFromMs: bigint }> => {
+    const state = await this.requireSettings();
+    const invalid = validateProtocolSettings(next);
+    if (invalid) throw new Error(invalid);
+    const d = this.deployment.settings!;
+    const now = opts.nowMs ?? Date.now();
+    const until = now + (opts.validForMs ?? 90_000);
+    // One extra slot of margin: the validity bound is rounded to a slot.
+    const appliableFromMs = BigInt(until) + d.applyDelayMs + 2_000n;
+    const datum = encodeSettingsDatum({
+      current: state.datum.current,
+      next,
+      nextApply: appliableFromMs,
+    });
+    const builtTx = await this.settingsSpend(state, mConStr0([0]), datum, [
+      validity({ until }),
+    ]);
+    return { builtTx, appliableFromMs };
+  };
+
+  /** Apply the proposed settings once their timelock has passed (step 2 of 2). */
+  applySettings = async (opts: { nowMs?: number } = {}): Promise<BuiltTx> => {
+    const state = await this.requireSettings();
+    const { next, nextApply } = state.datum;
+    if (next === null || nextApply === null) throw new Error("There is no proposed change to apply.");
+    const now = BigInt(opts.nowMs ?? Date.now());
+    const from = nextApply + 1_000n;
+    if (now < from + 1_000n) {
+      const secs = Number((from + 1_000n - now + 999n) / 1_000n);
+      throw new Error(`The governance timelock has not passed yet. Try again in ${secs} s.`);
+    }
+    const datum = encodeSettingsDatum({ current: next, next: null, nextApply: null });
+    return this.settingsSpend(state, mConStr1([0]), datum, [validity({ from })]);
+  };
+
+  private async requireSettings(): Promise<SettingsState> {
+    const state = await this.getSettings();
+    if (state === null) throw new Error("This deployment has no protocol settings.");
+    return state;
+  }
+
+  /** Spend the settings UTxO back to itself (out_ix 0) with a new datum. */
+  private async settingsSpend(
+    state: SettingsState,
+    redeemer: ReturnType<typeof mConStr0> | ReturnType<typeof mConStr1>,
+    datum: ReturnType<typeof encodeSettingsDatum>,
+    extra: TxPart[],
+  ): Promise<BuiltTx> {
+    const { settingsScript, settingsAddress } = this.getScripts();
+    const value: Record<string, bigint> = {};
+    for (const a of state.utxo.output.amount) value[a.unit] = BigInt(a.quantity);
+    return this.builder.build(
+      [
+        output({
+          address: settingsAddress,
+          value,
+          datum: { type: "inline", data: datum },
+          label: "settings",
+        }),
+        spend.plutus({
+          utxo: state.utxo,
+          script: { code: settingsScript, version: LANGUAGE_VERSION },
+          redeemer: { data: redeemer },
+          label: "settingsInput",
+        }),
+        guard.pubKey({ keyHash: this.deployment.settings!.adminKeyHash }),
+        ...extra,
+      ],
+      { payer: this.wallet },
+    );
+  }
 }

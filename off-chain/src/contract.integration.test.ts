@@ -92,13 +92,19 @@ async function createFundedWallet(provider: YaciProvider) {
   return { wallet, address, words };
 }
 
+async function chainNowMs(provider: YaciProvider): Promise<number> {
+  const latest = await provider.get("blocks/latest");
+  return Number(latest.time) * 1000;
+}
+
 (canRun ? describe : describe.skip)(
   "RewardRail round-trip on a Yaci devnet",
   () => {
     it(
-      "creates a campaign, claims via Merkle proof, blocks double-claim, updates root, and closes after deadline",
+      "deploys settings, charges the protocol fee, claims via Merkle proof, blocks double-claim, tops up, pauses claims, and closes after deadline",
       async () => {
         const provider = new YaciProvider(indexerUrl, adminUrl);
+        const admin = await createFundedWallet(provider);
         const creator = await createFundedWallet(provider);
         const alice = await createFundedWallet(provider);
 
@@ -112,19 +118,40 @@ async function createFundedWallet(provider: YaciProvider) {
           provider,
         );
 
-        const creatorContract = new RewardRailContract({
+        // 0. Admin deploys ContractsLibrary settings: Merkl-style pricing,
+        //    admin as treasury, admin's staking key for campaign UTxOs.
+        const { builtTx: deployTx, deployment } = await new RewardRailContract({
           provider,
           network,
-          wallet: creator.wallet,
-        });
-        const aliceContract = new RewardRailContract({
-          provider,
-          network,
-          wallet: alice.wallet,
-        });
+          wallet: admin.wallet,
+        }).deploySettings({ applyDelayMs: 0n });
+        await deployTx.sign();
+        await deployTx.submit();
+        await confirmed(provider, deployTx.txHash);
+        expect(deployment.stakeKeyHash).toMatch(/^[0-9a-f]{56}$/);
+
+        const contractFor = (wallet: MeshWallet) =>
+          new RewardRailContract({ provider, network, wallet, deployment });
+        const adminContract = contractFor(admin.wallet);
+        const creatorContract = contractFor(creator.wallet);
+        const aliceContract = contractFor(alice.wallet);
+
+        const adminVkh = addressToPaymentVkh(admin.address);
+        const settings = await creatorContract.getSettings();
+        expect(settings?.datum.current.feeCollector).toBe(adminVkh);
+        expect(settings?.datum.current.paused).toBe(false);
 
         const aliceVkh = addressToPaymentVkh(alice.address);
         const creatorVkh = addressToPaymentVkh(creator.address);
+        const { campaignAddress } = creatorContract.getScripts();
+        const treasuryOutputs = async (txHash: string, campaignId: string) =>
+          (await provider.fetchUTxOs(txHash)).filter(
+            (u) =>
+              u.output.address !== campaignAddress &&
+              addressOrNull(u.output.address) === adminVkh &&
+              u.output.plutusData !== undefined &&
+              u.output.plutusData.includes(campaignId),
+          );
 
         // 1. Build a 2-leaf blake2b_256 Merkle tree.
         const tree = buildMerkleTree([
@@ -132,30 +159,39 @@ async function createFundedWallet(provider: YaciProvider) {
           { index: 1, claimant: creatorVkh, amount: 7_000_000n },
         ]);
 
-        // Set deadline slightly in the past relative to latest block so Close can
-        // also be exercised in the same E2E run without sleeping.
-        const latestBlock = await provider.get("blocks/latest");
-        const blockTimeMs = BigInt(Number(latestBlock.time) * 1000);
+        // Deadline slightly in the past relative to the latest block, so Close
+        // can also be exercised in the same run without sleeping.
+        const blockTimeMs = BigInt(await chainNowMs(provider));
         const deadline = blockTimeMs - 5_000n;
 
-        // 2. Create & fund a 20 ADA campaign.
-        const { builtTx: createTx, campaignId } =
+        // 2. Create & fund a 20 ADA campaign; the treasury gets the 5 ADA
+        //    minimum fee (3% of ~23 ADA is below it), tagged with the id.
+        const { builtTx: createTx, campaignId, fee } =
           await creatorContract.createCampaign({
             merkleRoot: tree.root,
             rewardAmount: 20_000_000n,
             deadline,
             vestingDurationMs: 0n,
           });
+        expect(fee.lovelace).toBe(5_000_000n);
         await createTx.sign();
         await createTx.submit();
         await confirmed(provider, createTx.txHash);
 
         const campUtxo1 = await creatorContract.getCampaignUtxo(createTx.txHash);
         expect(campUtxo1, "campaign UTxO should exist after creation").toBeDefined();
+        expect(campUtxo1!.output.address).toBe(campaignAddress);
         const datum1 = decodeCampaignDatum(campUtxo1!.output.plutusData!);
         expect(datum1.campaignId).toBe(campaignId);
         expect(datum1.claimedBitmap).toBe("");
         expect(datum1.totalClaimed).toBe(0n);
+        const feeOut = await treasuryOutputs(createTx.txHash, campaignId);
+        expect(feeOut.length).toBe(1);
+        expect(feeOut[0]!.output.amount.find((a) => a.unit === "lovelace")?.quantity).toBe(
+          "5000000",
+        );
+        const listed = await aliceContract.fetchCampaigns();
+        expect(listed.map((c) => c.datum.campaignId)).toContain(campaignId);
 
         // 3. Alice claims index 0 (5 ADA) using her blake2b_256 Merkle proof.
         const claimTx = await aliceContract.claimReward({
@@ -184,7 +220,8 @@ async function createFundedWallet(provider: YaciProvider) {
           }),
         ).rejects.toThrow(/already been claimed/);
 
-        // 5. Creator updates Merkle root + tops up 5 ADA + resets bitmap.
+        // 5. Creator updates the root, resets the bitmap and tops up 5 ADA;
+        //    the top-up pays the fee too.
         const tree2 = buildMerkleTree([
           { index: 0, claimant: aliceVkh, amount: 3_000_000n },
         ]);
@@ -197,6 +234,7 @@ async function createFundedWallet(provider: YaciProvider) {
         await updateTx.sign();
         await updateTx.submit();
         await confirmed(provider, updateTx.txHash);
+        expect((await treasuryOutputs(updateTx.txHash, campaignId)).length).toBe(1);
 
         const campUtxo3 = await creatorContract.getCampaignUtxo(updateTx.txHash);
         expect(campUtxo3).toBeDefined();
@@ -204,17 +242,56 @@ async function createFundedWallet(provider: YaciProvider) {
         expect(datum3.merkleRoot).toBe(tree2.root);
         expect(datum3.claimedBitmap).toBe("");
 
-        // 6. Creator closes the campaign after deadline, burning the thread NFT.
+        // 6. Governance pause through ContractsLibrary settings: propose, wait
+        //    out the timelock, apply. Claims then stop.
+        const current = settings!.datum.current;
+        const { builtTx: proposeTx, appliableFromMs } = await adminContract.proposeSettings(
+          { ...current, paused: true },
+          { nowMs: await chainNowMs(provider), validForMs: 10_000 },
+        );
+        await proposeTx.sign();
+        await proposeTx.submit();
+        await confirmed(provider, proposeTx.txHash);
+        await poll(
+          () => chainNowMs(provider),
+          (now) => BigInt(now) >= appliableFromMs + 3_000n,
+          90,
+        );
+        const applyTx = await adminContract.applySettings({ nowMs: await chainNowMs(provider) });
+        await applyTx.sign();
+        await applyTx.submit();
+        await confirmed(provider, applyTx.txHash);
+        expect((await creatorContract.getSettings())?.datum.current.paused).toBe(true);
+
+        await expect(
+          aliceContract.claimReward({
+            campaignUtxo: campUtxo3!,
+            index: 0,
+            amount: 3_000_000n,
+            proof: tree2.getProof(0),
+          }),
+        ).rejects.toThrow(/paused/);
+
+        // 7. Closing is never paused: the creator closes after the deadline,
+        //    burning the thread NFT and recovering the funds.
         const closeTx = await creatorContract.closeCampaign(
           campUtxo3!,
-          blockTimeMs,
+          BigInt(await chainNowMs(provider)),
         );
         await closeTx.sign();
         await closeTx.submit();
         await confirmed(provider, closeTx.txHash);
         expect(closeTx.txHash).toMatch(/^[0-9a-f]{64}$/);
       },
-      180_000,
+      300_000,
     );
   },
 );
+
+function addressOrNull(address: string): string | null {
+  try {
+    return addressToPaymentVkh(address);
+  } catch {
+    return null;
+  }
+}

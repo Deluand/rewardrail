@@ -32,11 +32,10 @@ pub fn set_claimed(bitmap: ByteArray, index: Int) -> ByteArray {
   expect index >= 0 && index <= max_claim_index
   let byte_ix = index / 8
   let bit_mask = math.pow2(7 - index % 8)
-  let mask =
-    bytearray.concat(
-      bytearray.replicate(byte_ix, 0),
-      builtin.cons_bytearray(bit_mask, #""),
-    )
+  let mask = bytearray.concat(
+    bytearray.replicate(byte_ix, 0),
+    builtin.cons_bytearray(bit_mask, #""),
+  )
   bytearray.or_bytes(bitmap, mask, True)
 }
 
