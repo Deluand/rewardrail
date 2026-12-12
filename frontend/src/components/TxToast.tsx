@@ -10,12 +10,14 @@ const DONE: Record<TxAction, string> = {
   create: "Campaign funded",
   claim: "Reward claimed",
   close: "Campaign closed",
+  governance: "Settings updated",
 };
 
 const VERB: Record<TxAction, string> = {
   create: "Funding campaign",
   claim: "Claiming reward",
   close: "Closing campaign",
+  governance: "Updating settings",
 };
 
 function useElapsed(since?: number) {

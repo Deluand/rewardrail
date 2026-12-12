@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { buildMerkleTree, MAX_CLAIM_INDEX, type RewardEntry } from "rewardrail-off-chain";
+import { buildMerkleTree, formatBps, MAX_CLAIM_INDEX, type ProtocolSettings, type RewardEntry } from "rewardrail-off-chain";
 import { resolveVkh, type RewardRail } from "@/hooks/useRewardRail";
 import { formatAda, formatDateTime, parseAda } from "@/lib/format";
 import { Alert, Plus, Trash } from "./ui/icons";
@@ -69,7 +69,10 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
   const fundLovelace = fundTouched ? parseAda(fund) : total > 0n ? total : parseAda(fund);
   const shownFund = fundTouched ? fund : total > 0n ? (Number(total) / 1_000_000).toString() : fund;
   const reserve = rr.reserveLovelace ?? null;
+  const fee = fundLovelace !== null && reserve !== null ? rr.quoteCreateFee(fundLovelace) : null;
   const locked = fundLovelace !== null && reserve !== null ? fundLovelace + BigInt(reserve) : null;
+  const spend = locked !== null && fee !== null ? locked + fee.lovelace : null;
+  const paused = rr.settings?.datum.current.paused === true;
 
   const hours = deadline === "custom" ? Number(customHours) : Number(deadline);
   const hoursValid = Number.isFinite(hours) && hours > 0;
@@ -98,7 +101,9 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
                     ? "Set a vesting duration"
                     : reserve === null
                       ? "Reading network parameters…"
-                      : locked! > rr.wallet.lovelace
+                      : paused
+                        ? "Paused by protocol governance"
+                        : spend! > rr.wallet.lovelace
                         ? "Not enough tADA in your wallet"
                         : null;
 
@@ -174,7 +179,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
                       autoComplete="off"
                       aria-invalid={!!r.addressError}
                       className={cx(
-                        "h-11 w-full rounded-sm bg-canvas px-3 font-mono text-[0.8125rem] text-ink outline-none transition-shadow focus:ring-2 focus:ring-action",
+                        "h-11 w-full rounded-sm bg-canvas px-3 font-mono text-[0.8125rem] text-ink outline-hidden transition-shadow focus:ring-2 focus:ring-action",
                         r.addressError && "ring-1 ring-critical/60",
                       )}
                     />
@@ -191,7 +196,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
                       placeholder="0"
                       aria-invalid={!!r.amountError}
                       className={cx(
-                        "tabular h-11 w-full rounded-sm bg-canvas pl-3 pr-12 text-right text-[0.9375rem] text-ink outline-none focus:ring-2 focus:ring-action",
+                        "tabular h-11 w-full rounded-sm bg-canvas pl-3 pr-12 text-right text-[0.9375rem] text-ink outline-hidden focus:ring-2 focus:ring-action",
                         r.amountError && "ring-1 ring-critical/60",
                       )}
                     />
@@ -275,7 +280,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
               }}
               inputMode="decimal"
               placeholder="0"
-              className="tabular min-w-0 flex-1 bg-transparent text-display text-ink outline-none"
+              className="tabular min-w-0 flex-1 bg-transparent text-display text-ink outline-hidden"
             />
             <span className="rounded-full bg-raised px-3 py-1.5 text-label text-ink">tADA</span>
           </div>
@@ -317,9 +322,18 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
               </dt>
               <dd className="tabular text-ink-2">{reserve !== null ? formatAda(reserve) : "…"}</dd>
             </div>
+            {rr.settings && (
+              <div className="flex items-center justify-between gap-3">
+                <dt className="text-ink-3">
+                  Protocol fee
+                  <span className="ml-1.5 text-ink-3/80">· {feeLabel(rr.settings.datum.current, locked)}</span>
+                </dt>
+                <dd className="tabular text-ink-2">{fee !== null ? formatAda(fee.lovelace) : "…"}</dd>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-3 border-t border-hairline pt-1.5">
-              <dt className="font-medium text-ink-2">Total locked</dt>
-              <dd className="tabular font-medium text-ink">{locked !== null ? formatAda(locked) : "—"}</dd>
+              <dt className="font-medium text-ink-2">{rr.settings ? "You send" : "Total locked"}</dt>
+              <dd className="tabular font-medium text-ink">{spend !== null ? formatAda(spend) : "—"}</dd>
             </div>
           </dl>
           <p className="mt-2 text-ink-3">
@@ -354,7 +368,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
                 value={customHours}
                 onChange={(e) => setCustomHours(e.target.value)}
                 inputMode="decimal"
-                className="tabular h-10 w-24 rounded-sm bg-canvas px-3 text-right text-ink outline-none focus:ring-2 focus:ring-action"
+                className="tabular h-10 w-24 rounded-sm bg-canvas px-3 text-right text-ink outline-hidden focus:ring-2 focus:ring-action"
               />
               <span className="text-label font-normal text-ink-2">hours from now</span>
             </div>
@@ -387,7 +401,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
                 value={vestingMinutes}
                 onChange={(e) => setVestingMinutes(e.target.value)}
                 inputMode="numeric"
-                className="tabular h-10 w-24 rounded-sm bg-canvas px-3 text-right text-ink outline-none focus:ring-2 focus:ring-action"
+                className="tabular h-10 w-24 rounded-sm bg-canvas px-3 text-right text-ink outline-hidden focus:ring-2 focus:ring-action"
               />
               <span className="text-label font-normal text-ink-2">minutes to unlock fully</span>
             </div>
@@ -418,7 +432,7 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
           </Button>
         ) : (
           <Button size="lg" disabled={rr.busy} onClick={() => void submit()}>
-            Lock {formatAda(locked!)} in campaign
+            Lock {formatAda(spend!)} in campaign
           </Button>
         )}
         {rr.wallet && !blocker && fundLovelace! > total && total > 0n && (
@@ -430,4 +444,13 @@ export function CreateView({ rr, onConnect, onCreated }: { rr: RewardRail; onCon
       </div>
     </section>
   );
+}
+
+/** "3% · min 5 tADA" style summary of the bracket a campaign falls in. */
+function feeLabel(settings: ProtocolSettings, locked: bigint | null): string {
+  const tiers = settings.feeTiers;
+  const amount = locked ?? 0n;
+  let bracket = tiers[0]!;
+  for (const t of tiers) if (amount > t.from) bracket = t;
+  return `${formatBps(bracket.bps)} · min ${formatAda(settings.minFeeLovelace)}`;
 }

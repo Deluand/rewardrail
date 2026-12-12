@@ -235,6 +235,8 @@ export const explorer = {
   tx: (hash: string) => `${CARDANOSCAN}/transaction/${hash}`,
   address: (addr: string) => `${CARDANOSCAN}/address/${addr}`,
   policy: (id: string) => `${CARDANOSCAN}/tokenPolicy/${id}`,
+  stake: (addr: string) => `${CARDANOSCAN}/stakekey/${addr}`,
+  pool: (id: string) => `${CARDANOSCAN}/pool/${id}`,
 };
 
 /* ------------------------------------------------------------------- Sheet */
@@ -278,7 +280,7 @@ export function Sheet({
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className="relative w-full animate-sheet-in rounded-t-xl bg-raised p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-overlay outline-none focus-visible:outline-none sm:max-w-[400px] sm:rounded-xl"
+        className="relative w-full animate-sheet-in rounded-t-xl bg-raised p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-overlay outline-hidden focus-visible:outline-hidden sm:max-w-[400px] sm:rounded-xl"
       >
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-title text-ink">{title}</h2>

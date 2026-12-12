@@ -96,7 +96,7 @@ export function SnapshotPanel({ rr, onApply }: { rr: RewardRail; onApply: (rows:
             placeholder="Policy ID + asset name (hex)"
             spellCheck={false}
             autoComplete="off"
-            className="h-11 min-w-0 flex-1 rounded-sm bg-canvas px-3 font-mono text-[0.8125rem] text-ink outline-none focus:ring-2 focus:ring-action"
+            className="h-11 min-w-0 flex-1 rounded-sm bg-canvas px-3 font-mono text-[0.8125rem] text-ink outline-hidden focus:ring-2 focus:ring-action"
           />
           <Button size="md" variant="secondary" loading={loading} disabled={!unit.trim() || loading} onClick={() => void take()}>
             Find holders
@@ -120,7 +120,7 @@ export function SnapshotPanel({ rr, onApply }: { rr: RewardRail; onApply: (rows:
             rows={3}
             placeholder="Treasury, team or burn addresses, one per line"
             spellCheck={false}
-            className="mt-2 w-full resize-y rounded-sm bg-canvas p-3 font-mono text-[0.8125rem] text-ink outline-none focus:ring-2 focus:ring-action"
+            className="mt-2 w-full resize-y rounded-sm bg-canvas p-3 font-mono text-[0.8125rem] text-ink outline-hidden focus:ring-2 focus:ring-action"
           />
         )}
         {error && <p className="mt-2 text-label font-normal text-critical">{error}</p>}
@@ -161,7 +161,7 @@ export function SnapshotPanel({ rr, onApply }: { rr: RewardRail; onApply: (rows:
                   onChange={(e) => setPool(e.target.value)}
                   inputMode="decimal"
                   className={cx(
-                    "tabular h-10 w-full rounded-sm bg-sunken pl-3 pr-12 text-right text-ink outline-none focus:ring-2 focus:ring-action",
+                    "tabular h-10 w-full rounded-sm bg-sunken pl-3 pr-12 text-right text-ink outline-hidden focus:ring-2 focus:ring-action",
                     !poolLovelace && "ring-1 ring-critical/60",
                   )}
                 />
@@ -176,7 +176,7 @@ export function SnapshotPanel({ rr, onApply }: { rr: RewardRail; onApply: (rows:
                   onChange={(e) => setMinAda(e.target.value)}
                   inputMode="decimal"
                   className={cx(
-                    "tabular h-10 w-full rounded-sm bg-sunken pl-3 pr-12 text-right text-ink outline-none focus:ring-2 focus:ring-action",
+                    "tabular h-10 w-full rounded-sm bg-sunken pl-3 pr-12 text-right text-ink outline-hidden focus:ring-2 focus:ring-action",
                     !minLovelace && "ring-1 ring-critical/60",
                   )}
                 />

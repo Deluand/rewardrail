@@ -2,7 +2,7 @@
 # Part of rewardrail
 
 install:
-    @if [ ! -d node_modules ]; then npm install --no-audit --no-fund; fi
+    @npm install --no-audit --no-fund --loglevel=error
 
 build: install
     @npm run build

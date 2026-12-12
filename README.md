@@ -25,7 +25,11 @@ A protocol that wants to reward its users (liquidity providers, stakers, token h
 - **Every claim stays payable.** Cardano requires each output to hold a minimum of ADA, and that minimum grows with the datum. `createCampaign` locks a **min-ADA reserve** sized for the campaign's largest possible state (a full 2,048-bit bitmap), computed from the live `coinsPerUTxOByte`. The last claim can therefore always leave a valid continuing output. The reserve returns to the creator on close. See spec invariant 6.
 - **ContractsLibrary composition:**
   - `vesting/linear` locks vested rewards for the claimant;
-  - `settings/reference` provides a protocol-wide emergency **pause** that claims respect.
+  - `settings/reference` holds the protocol's governance state: the **fee schedule**, the **treasury** and an emergency **pause**. Changes take two signed steps (propose, then apply after a timelock).
+- **Protocol fee, enforced on-chain.** Funding a campaign (creation or top-up) pays a fee to the treasury, checked by the validator against the settings. Rates follow [Merkl's published schedule](https://docs.merkl.xyz/distribute-with-merkl/fee-model), as marginal brackets per funding: **3%** up to 10,000 ADA, **2.25%** to 100,000, **1.75%** to 1,000,000, **1.5%** above. Token campaigns pay 3% in the token, and every funding pays at least **5 ADA**. Claims are never charged. Each fee output carries its campaign id as inline datum, so revenue is auditable per campaign.
+- **Staking on idle budgets.** Campaign UTxOs must carry the protocol's staking key, so ADA waiting to be claimed earns staking rewards for the treasury. Delegation never changes who can spend it.
+- **One campaign per transaction.** Payout, vesting and fee checks inspect transaction outputs. Requiring exactly one campaign input per spend (and none in a creation) rules out double satisfaction, where one output would satisfy two campaigns.
+- **Governance cannot trap funds.** The pause stops claims and new funding, but closing an expired campaign always works.
 - **Wallet resilience:** transactions are built against chain state through the provider, not stale wallet caches. Each step waits for confirmation, so back-to-back actions work in Lace.
 
 ## Team
@@ -65,15 +69,17 @@ cp .env.example .env.local   # add DEMETER_API_KEY (or BLOCKFROST_PROJECT_ID) fo
 just frontend                # http://localhost:3000
 ```
 
+On Windows, run `just` from Git Bash, or add Git's `bin` folder (which provides `sh`) to your `PATH`.
+
 You need a CIP-30 wallet on **Preprod**, for example [Lace](https://www.lace.io), funded from the [Preprod faucet](https://docs.cardano.org/cardano-testnets/tools/faucet).
 
 ## Tests
 
 | Suite | What it covers |
 |---|---|
-| `on-chain` (Aiken, 25 tests) | Thread-NFT minting rules; ADA and native-token claims; forged Merkle proofs; double-claim rejection; missing claimant signature; draining the campaign; vesting payout and attempts to bypass it; pause via settings; `UpdateRoot` authorization; close before and after the deadline; bitmap and Merkle primitives |
-| `off-chain` (Vitest) | Merkle tree and proofs, MSB-first bitmap, campaign ID derivation, min-ADA reserve sizing, refusal of claims that would break min-ADA, snapshot grouping and exclusion, exact pro-rata and equal allocation |
-| `devnet` (Yaci DevKit) | End to end on a live local chain: **create → claim with proof → double claim blocked → update root and top up → close after the deadline** |
+| `on-chain` (Aiken, 45 tests) | Thread-NFT minting rules; ADA and native-token claims; forged Merkle proofs; double-claim rejection; missing claimant signature; draining the campaign; vesting payout and attempts to bypass it; pause via settings; `UpdateRoot` authorization; close before and after the deadline; **fee brackets, minimum and token fee; untagged or short fee payments; missing settings reference; creation while paused; wrong staking credential; two campaigns sharing one payout (double satisfaction); top-ups without fee**; settings validation; bitmap and Merkle primitives |
+| `off-chain` (Vitest) | Merkle tree and proofs, MSB-first bitmap, campaign ID derivation, min-ADA reserve sizing, refusal of claims that would break min-ADA, snapshot grouping and exclusion, exact pro-rata and equal allocation, **fee math identical to the validator, settings datum round-trip** |
+| `devnet` (Yaci DevKit) | End to end on a live local chain: **deploy ContractsLibrary settings → create a campaign paying the fee (tagged output checked) → claim with proof → double claim blocked → update root and top up (fee again) → propose and apply a pause → claims refused → close after the deadline** |
 
 [CI](.github/workflows/ci.yml) runs `just build` and `just test` on Ubuntu with `CARDANO_INIT_REQUIRE_DEVNET=1`, so a green badge means the devnet came up and the round-trip actually ran. Yaci DevKit supports only Linux x64 and macOS arm64, so on Windows the devnet suite skips locally and runs in CI.
 
@@ -85,6 +91,7 @@ import {
   buildMerkleTree,
   snapshotHolders,
   allocateProRata,
+  PREPROD_DEPLOYMENT,
 } from "rewardrail-off-chain";
 
 // 1. Who gets what: every holder of an LP token, split by balance.
@@ -93,8 +100,14 @@ const plan = allocateProRata(snap.holders, 1_000_000_000n); // 1,000 ADA
 
 // 2. Commit the distribution on-chain.
 const tree = buildMerkleTree(plan.entries);
-const contract = new RewardRailContract({ provider, wallet, network: "preprod" });
-const { builtTx, campaignId, reserveLovelace } = await contract.createCampaign({
+const contract = new RewardRailContract({
+  provider,
+  wallet,
+  network: "preprod",
+  deployment: PREPROD_DEPLOYMENT, // settings (fees, pause) + staking key
+});
+const quote = await contract.quoteFee(plan.allocated); // what the treasury will receive
+const { builtTx, campaignId, reserveLovelace, fee } = await contract.createCampaign({
   merkleRoot: tree.root,
   rewardAmount: plan.allocated,
   deadline: BigInt(Date.now() + 7 * 24 * 3600_000),
@@ -105,9 +118,15 @@ const { builtTx, campaignId, reserveLovelace } = await contract.createCampaign({
 
 | Contract | Policy ID / Script hash | Preprod address |
 |---|---|---|
-| **Campaign** (`campaign.mint` / `campaign.spend`) | [`107b2604a771207bd65cc01cabc2243093d85d7a88b36bf0141601d2`](https://preprod.cardanoscan.io/tokenPolicy/107b2604a771207bd65cc01cabc2243093d85d7a88b36bf0141601d2) | [`addr_test1wqg8kfsy5acjq77ktnqpe27zyscf8kza02ytx6lszstqr5s8s3qh5`](https://preprod.cardanoscan.io/address/addr_test1wqg8kfsy5acjq77ktnqpe27zyscf8kza02ytx6lszstqr5s8s3qh5) |
+| **Campaign** (`campaign.mint` / `campaign.spend`) | [`3923622a52c64e654a5e0e992a0159d6396e420ab8d045721f044284`](https://preprod.cardanoscan.io/tokenPolicy/3923622a52c64e654a5e0e992a0159d6396e420ab8d045721f044284) | [`addr_test1zqujxc322tryue22tc8fj2spt8trjmjzp2udq3tjruzy9p9yhuh38n80ua6dgkstn92k0ya28st9nyttygmejpyhtmuq8385va`](https://preprod.cardanoscan.io/address/addr_test1zqujxc322tryue22tc8fj2spt8trjmjzp2udq3tjruzy9p9yhuh38n80ua6dgkstn92k0ya28st9nyttygmejpyhtmuq8385va) (delegated to the protocol staking key) |
+| **Protocol settings** (ContractsLibrary, `protocol_settings`) | [`8be933c6d557a33c1b8d7f25e16340f2c3cc0dce8022079df5967f50`](https://preprod.cardanoscan.io/tokenPolicy/8be933c6d557a33c1b8d7f25e16340f2c3cc0dce8022079df5967f50) | [`addr_test1wz97jv7x64t6x0qm34ljtctrgrev8nqde6qzypua7kt875qvdyanw`](https://preprod.cardanoscan.io/address/addr_test1wz97jv7x64t6x0qm34ljtctrgrev8nqde6qzypua7kt875qvdyanw) |
 | **Linear vesting** (ContractsLibrary, `reward_vesting.spend`) | `67a4d7b11b0d396382f06ca2550a1f6211ae517d34f4f4a56df610a3` | [`addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq`](https://preprod.cardanoscan.io/address/addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq) |
-| **Protocol settings** (ContractsLibrary, `protocol_settings`) | Parameterized per deployment (`seed_utxo`, `propose_auth`, `apply_auth`, `apply_delay`) | Not deployed yet. The Preprod campaign above is instantiated with the settings check disabled (`settings_policy = ""`). |
+
+The settings were deployed in transaction [`b90aea8d…8ed6`](https://preprod.cardanoscan.io/transaction/b90aea8d7f9c04c2b23eac3ce350e8fbf2e0ca75fdfa34f1391a88d9e77b8ed6). Campaign UTxOs delegate with the staking address [`stake_test1uzjt7tcnenh7wax5tg9ej4t8jw4rc9jej94jydueqjt4a7qsg4j6c`](https://preprod.cardanoscan.io/stakekey/stake_test1uzjt7tcnenh7wax5tg9ej4t8jw4rc9jej94jydueqjt4a7qsg4j6c). The parameters that fix these hashes are published as `PREPROD_DEPLOYMENT` in [`off-chain/src/deployments.ts`](off-chain/src/deployments.ts). The dApp's **Protocol** tab reads the live fee schedule, treasury, pause state and delegation from the chain.
+
+## Pitch
+
+[`pitch/RewardRail-pitch.pdf`](pitch/RewardRail-pitch.pdf): problem, solution, security, business model and profitability scenarios (source: [`pitch/pitch.html`](pitch/pitch.html)).
 
 ### Component commands
 

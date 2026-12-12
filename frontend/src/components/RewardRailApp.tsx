@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import { useRewardRail } from "@/hooks/useRewardRail";
 import { CampaignsView } from "./CampaignsView";
 import { CreateView } from "./CreateView";
+import { ProtocolView } from "./ProtocolView";
 import { BottomNav, TopBar, WalletSheet, type View } from "./TopBar";
 import { TxToast } from "./TxToast";
 import { explorer, Hash } from "./ui/primitives";
@@ -42,8 +43,10 @@ export default function RewardRailApp() {
 
         {view === "campaigns" ? (
           <CampaignsView rr={rr} onCreate={() => go("create")} onConnect={openWallets} />
-        ) : (
+        ) : view === "create" ? (
           <CreateView rr={rr} onConnect={openWallets} onCreated={() => go("campaigns")} />
+        ) : (
+          <ProtocolView rr={rr} onConnect={openWallets} />
         )}
       </main>
 
