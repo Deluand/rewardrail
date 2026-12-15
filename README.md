@@ -126,7 +126,7 @@ The settings were deployed in transaction [`b90aea8d…8ed6`](https://preprod.ca
 
 ## Pitch
 
-[`pitch/RewardRail-pitch.pdf`](pitch/RewardRail-pitch.pdf): problem, solution, security, business model and profitability scenarios (source: [`pitch/pitch.html`](pitch/pitch.html)).
+[`RewardRail-pitch.pdf`](RewardRail-pitch.pdf): problem, solution, security, business model and profitability scenarios (source: [`pitch/pitch.html`](pitch/pitch.html)).
 
 ### Component commands
 
